@@ -88,7 +88,7 @@ func LoginPage(errMsg, username, nextURL string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "\" placeholder=\"e.g. baris\" autocomplete=\"username\" required autofocus class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Password</span> <input type=\"password\" name=\"password\" placeholder=\"••••••••\" autocomplete=\"current-password\" required class=\"control-input auth-input\"></label> <button type=\"submit\" class=\"btn btn-primary auth-submit\">Sign In</button></form><div class=\"auth-footer\"><span class=\"ro-badge\">Read-Only on K8s</span> <span>Accounts are managed by your KubeNotes Admin.</span></div></div></main></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "\" placeholder=\"e.g. john\" autocomplete=\"username\" required autofocus class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Password</span> <input type=\"password\" name=\"password\" placeholder=\"••••••••\" autocomplete=\"current-password\" required class=\"control-input auth-input\"></label> <button type=\"submit\" class=\"btn btn-primary auth-submit\">Sign In</button></form><div class=\"auth-footer\"><a href=\"/demo\" style=\"font-size: 11px;\">← Live Cluster Preview</a> <span class=\"ro-badge\">Read-Only on K8s</span></div></div></main></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -153,7 +153,7 @@ func SetupPage(errMsg, username string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "\" placeholder=\"e.g. baris\" autocomplete=\"username\" required autofocus class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Display Name</span> <input type=\"text\" name=\"display_name\" placeholder=\"e.g. Baris\" class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Password (min 8 characters)</span> <input type=\"password\" name=\"password\" minlength=\"8\" autocomplete=\"new-password\" required class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Confirm Password</span> <input type=\"password\" name=\"confirm_password\" minlength=\"8\" autocomplete=\"new-password\" required class=\"control-input auth-input\"></label> <button type=\"submit\" class=\"btn btn-primary auth-submit\">Create Admin Account</button></form></div></main></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "\" placeholder=\"e.g. john\" autocomplete=\"username\" required autofocus class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Display Name</span> <input type=\"text\" name=\"display_name\" placeholder=\"e.g. John\" class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Password (min 8 characters)</span> <input type=\"password\" name=\"password\" minlength=\"8\" autocomplete=\"new-password\" required class=\"control-input auth-input\"></label> <label class=\"auth-field\"><span>Confirm Password</span> <input type=\"password\" name=\"confirm_password\" minlength=\"8\" autocomplete=\"new-password\" required class=\"control-input auth-input\"></label> <button type=\"submit\" class=\"btn btn-primary auth-submit\">Create Admin Account</button></form></div></main></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

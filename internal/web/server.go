@@ -77,8 +77,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /login", s.handleLoginSubmit)
 	s.mux.HandleFunc("POST /logout", s.handleLogout)
 
-	// Full-page views.
-	s.mux.HandleFunc("GET /{$}", s.requireAuth(s.handleRoot))
+	// Public Live Cluster Preview (read-only bubbles, Kubernetes terms only, zero confidential data).
+	s.mux.HandleFunc("GET /{$}", s.handleLandingRoot)
+	s.mux.HandleFunc("GET /demo", s.handleDemoPage)
+	s.mux.HandleFunc("GET /ui/demo", s.handleDemoFragment)
+	s.mux.HandleFunc("GET /ui/demo/close", s.handleDemoDrawerClose)
+	s.mux.HandleFunc("GET /ui/demo/preview/{kind}/{namespace}/{name}", s.handleDemoPreviewDrawer)
+
+	// Full-page authenticated views.
 	s.mux.HandleFunc("GET /map", s.requireAuth(s.handleMapPage))
 	s.mux.HandleFunc("GET /notes", s.requireAuth(s.handleNotesFeedPage))
 	s.mux.HandleFunc("GET /resources/{kind}", s.requireRole(opsRoles, s.handleResourcesPage))
@@ -122,10 +128,6 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok\n"))
-}
-
-func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/map", http.StatusFound)
 }
 
 func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
