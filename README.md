@@ -20,10 +20,11 @@ A strictly read-only, interactive bubble map and shared team notebook for Kubern
 
 <p>
   <a href="https://kubenotes.devopsdelisi.fun/"><img src="https://img.shields.io/badge/Live_Demo-kubenotes.devopsdelisi.fun-10b981?style=flat-square" alt="Live Demo on Real Cluster" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Kubernetes_RBAC-Read--Only_(get%2Flist%2Fwatch)-2ea043?style=flat-square" alt="Read-Only RBAC" />
+  <img src="https://img.shields.io/badge/Arch-linux%2Famd64_%7C_linux%2Farm64-0ea5e9?style=flat-square" alt="Multi-arch amd64 and arm64" />
   <img src="https://img.shields.io/badge/Stack-Go_%2B_Templ_%2B_HTMX-3d90ce?style=flat-square" alt="Go + Templ + HTMX" />
   <img src="https://img.shields.io/badge/Mobile-Responsive_%2B_PWA-8b5cf6?style=flat-square" alt="Mobile PWA" />
-  <img src="https://img.shields.io/badge/Host_Dependencies-Zero_(Docker--Only)-0ea5e9?style=flat-square" alt="Zero Host Dependencies" />
 </p>
 
 </div>
@@ -75,6 +76,12 @@ KubeNotes can **never** restart a pod, edit a deployment, or mutate your cluster
 
 Enforced at **both** the Kubernetes RBAC `ClusterRole` level and inside the Go Kubernetes client.
 
+> [!NOTE]
+> ### Why not store notes in Kubernetes Annotations?
+> - **Breaks strictly read-only posture** — Writing annotations requires `patch`/`update` RBAC on live workloads; KubeNotes never needs more than `get`, `list`, and `watch`.
+> - **Breaks GitOps (Argo CD / Flux)** — Editing live annotations triggers `OutOfSync` drift — or gets silently wiped out on the next automated sync.
+> - **Vanishes on Pod restarts** — Pod annotations disappear when a pod crashes, evicts, or rolls out; KubeNotes resolves `Pod → ReplicaSet → Deployment` lineage dynamically so notes stick.
+
 ---
 
 ## Built for Both Sides of Ops
@@ -89,7 +96,19 @@ Enforced at **both** the Kubernetes RBAC `ClusterRole` level and inside the Go K
 
 ## Try It Locally
 
-Everything runs inside Docker — no local Go or Templ installation required:
+### 10-Second Install on an Existing Cluster (`amd64` & `arm64`)
+
+Deploy the strictly read-only multi-arch image (`ghcr.io/barismarathon/kubenotes`) straight to any existing Kubernetes, k3s, kind, OrbStack, or homelab cluster:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/barisMarathon/kubenotes/v0.1.0/deploy/install.yaml
+kubectl -n kubenotes port-forward svc/kubenotes 8080:8080
+# Open http://localhost:8080 (first-run /setup creates your initial Admin account)
+```
+
+### No Cluster Yet? Spin Up Local `kind` (Zero Host Dependencies)
+
+Everything builds and tests inside Docker — no local Go or Templ installation required:
 
 ```bash
 make tools-image && make test

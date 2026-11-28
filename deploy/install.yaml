@@ -1,0 +1,162 @@
+# KubeNotes — Single-File Quick Install Manifest (Strictly Read-Only RBAC)
+# Usage:
+#   kubectl apply -f https://raw.githubusercontent.com/barisMarathon/kubenotes/v0.1.0/deploy/install.yaml
+#   kubectl -n kubenotes port-forward svc/kubenotes 8080:8080
+#   # Open http://localhost:8080
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubenotes
+  labels:
+    app.kubernetes.io/name: kubenotes
+    app.kubernetes.io/part-of: kubenotes
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubenotes
+  namespace: kubenotes
+  labels:
+    app.kubernetes.io/name: kubenotes
+---
+# Strictly READ-ONLY ClusterRole:
+# KubeNotes can NEVER create, update, patch, delete, or exec into any Kubernetes resource.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubenotes-readonly
+  labels:
+    app.kubernetes.io/name: kubenotes
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubenotes-readonly
+  labels:
+    app.kubernetes.io/name: kubenotes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubenotes-readonly
+subjects:
+  - kind: ServiceAccount
+    name: kubenotes
+    namespace: kubenotes
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kubenotes-data
+  namespace: kubenotes
+  labels:
+    app.kubernetes.io/name: kubenotes
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubenotes
+  namespace: kubenotes
+  labels:
+    app.kubernetes.io/name: kubenotes
+spec:
+  replicas: 1
+  # Recreate prevents two pods from concurrently locking the same SQLite RWO PVC during rollouts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubenotes
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubenotes
+    spec:
+      serviceAccountName: kubenotes
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kubenotes
+          image: ghcr.io/barismarathon/kubenotes:v0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: KUBENOTES_ADDR
+              value: ":8080"
+            - name: KUBENOTES_DB_PATH
+              value: "/data/kubenotes.db"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: kubenotes-data
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubenotes
+  namespace: kubenotes
+  labels:
+    app.kubernetes.io/name: kubenotes
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kubenotes
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

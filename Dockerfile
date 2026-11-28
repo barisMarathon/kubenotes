@@ -1,5 +1,5 @@
-# Stage 1: Generate Templ templates & build static Go binary (zero host dependencies)
-FROM golang:1.24-alpine AS builder
+# Stage 1: Generate Templ templates & cross-compile static Go binary (fast native multi-arch)
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 
 WORKDIR /src
 
@@ -13,8 +13,10 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
+ARG TARGETOS=linux
+ARG TARGETARCH
 RUN templ generate && \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/kubenotes ./cmd/kubenotes
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/kubenotes ./cmd/kubenotes
 
 # Stage 2: Minimal non-root runtime image
 FROM alpine:3.21
