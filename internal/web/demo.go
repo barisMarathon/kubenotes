@@ -15,17 +15,29 @@ import (
 	"github.com/barisMarathon/kubenotes/internal/web/templates"
 )
 
-// isDemoHiddenNamespace hides cluster infrastructure/control-plane namespaces from the public demo
-// so visitors see application workloads without exposing internal platform plumbing.
+// isDemoHiddenNamespace hides sensitive infrastructure/control-plane namespaces from the public demo
+// while allowing safe portfolio showcase namespaces such as argocd (strictly sanitized).
 func isDemoHiddenNamespace(ns string) bool {
 	switch strings.ToLower(strings.TrimSpace(ns)) {
 	case "kube-system", "kube-public", "kube-node-lease", "local-path-storage",
-		"argocd", "tailscale", "cert-manager", "ingress-nginx", "traefik",
+		"tailscale", "cert-manager", "ingress-nginx", "traefik",
 		"metallb-system", "monitoring", "prometheus", "loki", "velero",
 		"longhorn-system", "vault", "external-secrets", "flux-system":
 		return true
 	default:
 		return false
+	}
+}
+
+// demoShowcaseSubtitle returns a brief, non-confidential architectural blurb for highlighted namespaces.
+func demoShowcaseSubtitle(ns string) string {
+	switch strings.ToLower(strings.TrimSpace(ns)) {
+	case "argocd":
+		return "GitOps continuous delivery — syncs cluster state automatically from Git"
+	case "kubenotes":
+		return "Running this live read-only Kubernetes notebook app"
+	default:
+		return ""
 	}
 }
 
@@ -177,6 +189,7 @@ func (s *Server) handleDemoPreviewDrawer(w http.ResponseWriter, r *http.Request)
 		Ready:        detail.Summary.Ready,
 		Age:          domain.FormatAge(detail.Summary.CreatedAt, now),
 		PodCount:     len(detail.ChildPods),
+		ShowcaseNote: demoShowcaseSubtitle(nsName),
 	}
 	if detail.Summary.OwnerRef != nil {
 		preview.AppName = detail.Summary.OwnerRef.Name
@@ -230,11 +243,12 @@ func (s *Server) buildDemoStage(ctx context.Context, selectedNS, query string) (
 
 		nsMatch := q == "" || strings.Contains(strings.ToLower(ns.Ref.Name), q)
 		node := templates.DemoNamespaceNode{
-			Name:       ns.Ref.Name,
-			Palette:    paletteForNamespace(ns.Ref.Name),
-			Status:     sanitizeDemoStatus(ns.Status, ns.StatusTone),
-			StatusTone: ns.StatusTone,
-			Age:        domain.FormatAge(ns.CreatedAt, now),
+			Name:         ns.Ref.Name,
+			Palette:      paletteForNamespace(ns.Ref.Name),
+			Status:       sanitizeDemoStatus(ns.Status, ns.StatusTone),
+			StatusTone:   ns.StatusTone,
+			Age:          domain.FormatAge(ns.CreatedAt, now),
+			ShowcaseNote: demoShowcaseSubtitle(ns.Ref.Name),
 		}
 
 		for _, p := range podsByNS[ns.Ref.Name] {

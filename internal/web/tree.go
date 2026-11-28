@@ -29,6 +29,8 @@ func paletteForNamespace(ns string) string {
 		return "orb-indigo"
 	case "kubenotes":
 		return "orb-teal"
+	case "argocd":
+		return "orb-amber"
 	case "payments":
 		return "orb-emerald"
 	case "platform":
