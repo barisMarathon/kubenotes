@@ -1,0 +1,771 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/a-h/templ"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+	"github.com/barisMarathon/kubenotes/internal/k8s"
+	"github.com/barisMarathon/kubenotes/internal/store"
+	"github.com/barisMarathon/kubenotes/internal/web/templates"
+)
+
+const authorCookieName = "kubenotes_author"
+
+// Server handles both the HTMX + Templ web UI and the JSON API v1 (for future FreeLens extension/CLI).
+type Server struct {
+	inspector k8s.Inspector
+	notes     store.NoteStore
+	logger    *slog.Logger
+	mux       *http.ServeMux
+}
+
+// NewServer constructs an HTTP handler wired to a read-only K8s Inspector and NoteStore.
+func NewServer(inspector k8s.Inspector, notes store.NoteStore, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Server{
+		inspector: inspector,
+		notes:     notes,
+		logger:    logger,
+		mux:       http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) registerRoutes() {
+	// Embedded static assets (CSS + vendored HTMX — air-gap ready).
+	staticSub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		panic(fmt.Errorf("embed static fs: %w", err))
+	}
+	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
+
+	// Health / probes.
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /readyz", s.handleHealthz)
+
+	// Full-page FreeLens-inspired views.
+	s.mux.HandleFunc("GET /{$}", s.handleRoot)
+	s.mux.HandleFunc("GET /resources/{kind}", s.handleResourcesPage)
+	s.mux.HandleFunc("GET /notes", s.handleNotesFeedPage)
+
+	// HTMX fragments.
+	s.mux.HandleFunc("GET /ui/resources/{kind}", s.handleResourcesTableFragment)
+	s.mux.HandleFunc("GET /ui/notes-feed", s.handleNotesFeedFragment)
+	s.mux.HandleFunc("GET /ui/drawer/close", s.handleDrawerClose)
+	s.mux.HandleFunc("GET /ui/drawer/{kind}/{namespace}/{name}", s.handleResourceDrawer)
+	s.mux.HandleFunc("POST /ui/notes", s.handleCreateNoteUI)
+	s.mux.HandleFunc("GET /ui/notes/{id}/edit", s.handleEditNoteFormUI)
+	s.mux.HandleFunc("GET /ui/notes/{id}/card", s.handleNoteCardUI)
+	s.mux.HandleFunc("PUT /ui/notes/{id}", s.handleUpdateNoteUI)
+	s.mux.HandleFunc("POST /ui/notes/{id}/pin", s.handleTogglePinUI)
+	s.mux.HandleFunc("DELETE /ui/notes/{id}", s.handleDeleteNoteUI)
+	s.mux.HandleFunc("POST /ui/author", s.handleSetAuthorCookie)
+
+	// Versioned JSON API (read-only K8s + team notes CRUD — ready for future FreeLens extension).
+	s.mux.HandleFunc("GET /api/v1/health", s.handleAPIHealth)
+	s.mux.HandleFunc("GET /api/v1/kinds", s.handleAPIKinds)
+	s.mux.HandleFunc("GET /api/v1/resources/{kind}", s.handleAPIListResources)
+	s.mux.HandleFunc("GET /api/v1/resources/{kind}/{namespace}/{name}", s.handleAPIGetResource)
+	s.mux.HandleFunc("GET /api/v1/notes", s.handleAPIListNotes)
+	s.mux.HandleFunc("POST /api/v1/notes", s.handleAPICreateNote)
+	s.mux.HandleFunc("PUT /api/v1/notes/{id}", s.handleAPIUpdateNote)
+	s.mux.HandleFunc("DELETE /api/v1/notes/{id}", s.handleAPIDeleteNote)
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/resources/deployments", http.StatusFound)
+}
+
+func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
+	spec, ok := domain.LookupKind(r.PathValue("kind"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	if !spec.Namespaced {
+		selectedNS = ""
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	shell := s.buildShellData(ctx, r, string(spec.Kind), selectedNS, query)
+	items, err := s.fetchResourcesWithStats(ctx, spec.Kind, selectedNS, query)
+	if err != nil {
+		s.logger.Error("list resources failed", "kind", spec.Kind, "err", err)
+		shell.ErrorMessage = fmt.Sprintf("Failed to read %s from Kubernetes API: %v", spec.Plural, err)
+	}
+
+	data := templates.ResourcePageData{
+		Shell:    shell,
+		KindSpec: spec,
+		Items:    items,
+		Now:      time.Now().UTC(),
+	}
+	renderTempl(w, r, http.StatusOK, templates.ResourcesPage(data))
+}
+
+func (s *Server) handleResourcesTableFragment(w http.ResponseWriter, r *http.Request) {
+	spec, ok := domain.LookupKind(r.PathValue("kind"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	if !spec.Namespaced {
+		selectedNS = ""
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	items, err := s.fetchResourcesWithStats(ctx, spec.Kind, selectedNS, query)
+	if err != nil {
+		s.logger.Error("list resources fragment failed", "kind", spec.Kind, "err", err)
+		http.Error(w, fmt.Sprintf("Failed to read %s: %v", spec.Plural, err), http.StatusBadGateway)
+		return
+	}
+
+	// Keep browser URL synced with namespace / search filters when triggered interactively.
+	if r.Header.Get("HX-Request") == "true" {
+		q := url.Values{}
+		if selectedNS != "" {
+			q.Set("ns", selectedNS)
+		}
+		if query != "" {
+			q.Set("q", query)
+		}
+		pushURL := "/resources/" + string(spec.Kind)
+		if enc := q.Encode(); enc != "" {
+			pushURL += "?" + enc
+		}
+		w.Header().Set("HX-Replace-Url", pushURL)
+	}
+
+	data := templates.ResourcePageData{
+		Shell: templates.ShellData{
+			SelectedNS:  selectedNS,
+			SearchQuery: query,
+		},
+		KindSpec: spec,
+		Items:    items,
+		Now:      time.Now().UTC(),
+	}
+	renderTempl(w, r, http.StatusOK, templates.ResourceTable(data))
+}
+
+func (s *Server) handleNotesFeedPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	selectedKind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	selectedSev := strings.TrimSpace(r.URL.Query().Get("severity"))
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	filter := buildNoteFilter(selectedKind, selectedNS, selectedSev, query)
+	notes, err := s.notes.ListAll(ctx, filter)
+	shell := s.buildShellData(ctx, r, "notes", selectedNS, query)
+	if err != nil {
+		s.logger.Error("list all notes failed", "err", err)
+		shell.ErrorMessage = fmt.Sprintf("Failed to load team notes: %v", err)
+	}
+
+	data := templates.NotesFeedData{
+		Shell:            shell,
+		Notes:            notes,
+		SelectedKind:     selectedKind,
+		SelectedSeverity: selectedSev,
+	}
+	renderTempl(w, r, http.StatusOK, templates.NotesFeedPage(data))
+}
+
+func (s *Server) handleNotesFeedFragment(w http.ResponseWriter, r *http.Request) {
+	filter := buildNoteFilter(
+		r.URL.Query().Get("kind"),
+		r.URL.Query().Get("ns"),
+		r.URL.Query().Get("severity"),
+		r.URL.Query().Get("q"),
+	)
+	notes, err := s.notes.ListAll(r.Context(), filter)
+	if err != nil {
+		http.Error(w, "Failed to load notes", http.StatusInternalServerError)
+		return
+	}
+	renderTempl(w, r, http.StatusOK, templates.NotesFeedList(notes))
+}
+
+func (s *Server) handleDrawerClose(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleResourceDrawer(w http.ResponseWriter, r *http.Request) {
+	ref, spec, err := parseResourceRefPath(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	ctx := r.Context()
+	detail, err := s.inspector.GetResource(ctx, ref)
+	if err != nil {
+		if errors.Is(err, k8s.ErrResourceNotFound) {
+			// Even if the pod/resource was deleted, still allow viewing historical notes!
+			detail = domain.ResourceDetail{
+				Summary: domain.ResourceSummary{
+					Ref:        ref,
+					Status:     "Not Found in Cluster",
+					StatusTone: "muted",
+				},
+			}
+		} else {
+			s.logger.Error("get resource failed", "ref", ref.Key(), "err", err)
+			http.Error(w, fmt.Sprintf("Failed to inspect resource: %v", err), http.StatusBadGateway)
+			return
+		}
+	}
+
+	notes, err := s.notes.ListByResource(ctx, ref)
+	if err != nil {
+		s.logger.Error("list resource notes failed", "ref", ref.Key(), "err", err)
+		http.Error(w, "Failed to load resource notes", http.StatusInternalServerError)
+		return
+	}
+
+	var inherited []domain.Note
+	if detail.Summary.OwnerRef != nil {
+		inherited, _ = s.notes.ListByResource(ctx, *detail.Summary.OwnerRef)
+	}
+
+	data := templates.DrawerData{
+		Detail:         detail,
+		KindSpec:       spec,
+		Notes:          notes,
+		InheritedNotes: inherited,
+		DefaultAuthor:  readAuthorCookie(r),
+		Now:            time.Now().UTC(),
+	}
+	renderTempl(w, r, http.StatusOK, templates.ResourceDrawer(data))
+}
+
+func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
+	ref, err := (domain.ResourceRef{
+		Kind:      domain.ResourceKind(r.FormValue("kind")),
+		Namespace: r.FormValue("namespace"),
+		Name:      r.FormValue("name"),
+	}).Normalize()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	author := strings.TrimSpace(r.FormValue("author"))
+	if author == "" {
+		author = readAuthorCookie(r)
+	}
+	if author == "" {
+		author = "teammate"
+	}
+	setAuthorCookie(w, author)
+
+	_, createErr := s.notes.Create(r.Context(), domain.CreateNoteInput{
+		Ref:      ref,
+		Author:   author,
+		Severity: domain.ParseSeverity(r.FormValue("severity")),
+		Pinned:   r.FormValue("pinned") == "true" || r.FormValue("pinned") == "on",
+		Tags:     domain.ParseTags(r.FormValue("tags")),
+		Body:     r.FormValue("body"),
+	})
+
+	notes, _ := s.notes.ListByResource(r.Context(), ref)
+	formErr := ""
+	if createErr != nil {
+		formErr = createErr.Error()
+	} else {
+		w.Header().Set("HX-Trigger", "notesChanged")
+	}
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, notes, author, formErr))
+}
+
+func (s *Server) handleEditNoteFormUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+	note, err := s.notes.Get(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "failed to load note", http.StatusInternalServerError)
+		return
+	}
+	renderTempl(w, r, http.StatusOK, templates.NoteEditForm(note))
+}
+
+func (s *Server) handleNoteCardUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+	note, err := s.notes.Get(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "failed to load note", http.StatusInternalServerError)
+		return
+	}
+	renderTempl(w, r, http.StatusOK, templates.NoteCard(note))
+}
+
+func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
+	pinned := r.FormValue("pinned") == "true" || r.FormValue("pinned") == "on"
+	updated, err := s.notes.Update(r.Context(), id, domain.UpdateNoteInput{
+		Severity: domain.ParseSeverity(r.FormValue("severity")),
+		Pinned:   &pinned,
+		Tags:     domain.ParseTags(r.FormValue("tags")),
+		Body:     r.FormValue("body"),
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("HX-Trigger", "notesChanged")
+	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated))
+}
+
+func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+	note, err := s.notes.TogglePin(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "failed to toggle pin", http.StatusInternalServerError)
+		return
+	}
+	ref := note.Ref()
+	notes, _ := s.notes.ListByResource(r.Context(), ref)
+	w.Header().Set("HX-Trigger", "notesChanged")
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, notes, readAuthorCookie(r), ""))
+}
+
+func (s *Server) handleDeleteNoteUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+	existing, err := s.notes.Get(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "failed to load note", http.StatusInternalServerError)
+		return
+	}
+	if err := s.notes.Delete(r.Context(), id); err != nil {
+		http.Error(w, "failed to delete note", http.StatusInternalServerError)
+		return
+	}
+	ref := existing.Ref()
+	notes, _ := s.notes.ListByResource(r.Context(), ref)
+	w.Header().Set("HX-Trigger", "notesChanged")
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, notes, readAuthorCookie(r), ""))
+}
+
+func (s *Server) handleSetAuthorCookie(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	author := strings.TrimSpace(r.FormValue("author"))
+	if author != "" {
+		setAuthorCookie(w, author)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- JSON API v1 (for future FreeLens extension / CLI integrations) ---
+
+func (s *Server) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"readOnly": true,
+		"cluster":  s.inspector.ClusterInfo(r.Context()),
+	})
+}
+
+func (s *Server) handleAPIKinds(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kinds": domain.SupportedKinds(),
+	})
+}
+
+func (s *Server) handleAPIListResources(w http.ResponseWriter, r *http.Request) {
+	spec, ok := domain.LookupKind(r.PathValue("kind"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unsupported resource kind"})
+		return
+	}
+	ns := strings.TrimSpace(r.URL.Query().Get("ns"))
+	if !spec.Namespaced {
+		ns = ""
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	items, err := s.fetchResourcesWithStats(r.Context(), spec.Kind, ns, q)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kind":      spec.Kind,
+		"namespace": ns,
+		"items":     items,
+	})
+}
+
+func (s *Server) handleAPIGetResource(w http.ResponseWriter, r *http.Request) {
+	ref, _, err := parseResourceRefPath(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx := r.Context()
+	detail, err := s.inspector.GetResource(ctx, ref)
+	if err != nil {
+		if errors.Is(err, k8s.ErrResourceNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "resource not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	notes, err := s.notes.ListByResource(ctx, ref)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resource": detail,
+		"notes":    notes,
+	})
+}
+
+func (s *Server) handleAPIListNotes(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	kindStr := strings.TrimSpace(r.URL.Query().Get("kind"))
+	ns := strings.TrimSpace(r.URL.Query().Get("ns"))
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+
+	if kindStr != "" && name != "" {
+		ref, err := (domain.ResourceRef{
+			Kind:      domain.ResourceKind(kindStr),
+			Namespace: ns,
+			Name:      name,
+		}).Normalize()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		notes, err := s.notes.ListByResource(ctx, ref)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+		return
+	}
+
+	filter := buildNoteFilter(kindStr, ns, r.URL.Query().Get("severity"), r.URL.Query().Get("q"))
+	notes, err := s.notes.ListAll(ctx, filter)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+}
+
+type apiCreateNotePayload struct {
+	ResourceKind string   `json:"resourceKind"`
+	Namespace    string   `json:"namespace"`
+	ResourceName string   `json:"resourceName"`
+	Author       string   `json:"author"`
+	Severity     string   `json:"severity"`
+	Pinned       bool     `json:"pinned"`
+	Tags         []string `json:"tags"`
+	Body         string   `json:"body"`
+}
+
+func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
+	var p apiCreateNotePayload
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+		return
+	}
+	note, err := s.notes.Create(r.Context(), domain.CreateNoteInput{
+		Ref: domain.ResourceRef{
+			Kind:      domain.ResourceKind(p.ResourceKind),
+			Namespace: p.Namespace,
+			Name:      p.ResourceName,
+		},
+		Author:   p.Author,
+		Severity: domain.ParseSeverity(p.Severity),
+		Pinned:   p.Pinned,
+		Tags:     p.Tags,
+		Body:     p.Body,
+	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrInvalidInput) {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, note)
+}
+
+type apiUpdateNotePayload struct {
+	Severity string   `json:"severity"`
+	Pinned   *bool    `json:"pinned"`
+	Tags     []string `json:"tags"`
+	Body     string   `json:"body"`
+}
+
+func (s *Server) handleAPIUpdateNote(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid note id"})
+		return
+	}
+	var p apiUpdateNotePayload
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+		return
+	}
+	note, err := s.notes.Update(r.Context(), id, domain.UpdateNoteInput{
+		Severity: domain.ParseSeverity(p.Severity),
+		Pinned:   p.Pinned,
+		Tags:     p.Tags,
+		Body:     p.Body,
+	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, store.ErrInvalidInput) {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, note)
+}
+
+func (s *Server) handleAPIDeleteNote(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid note id"})
+		return
+	}
+	if err := s.notes.Delete(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "note not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Helpers ---
+
+func (s *Server) buildShellData(ctx context.Context, r *http.Request, activeNav, selectedNS, query string) templates.ShellData {
+	namespaces, _ := s.inspector.ListNamespaces(ctx)
+	counts, _ := s.inspector.ResourceCounts(ctx, selectedNS)
+	if counts == nil {
+		counts = map[domain.ResourceKind]int{}
+	}
+	totalNotes, _ := s.notes.CountAll(ctx)
+
+	return templates.ShellData{
+		ActiveNav:      activeNav,
+		Cluster:        s.inspector.ClusterInfo(ctx),
+		Namespaces:     namespaces,
+		SelectedNS:     selectedNS,
+		SearchQuery:    query,
+		Author:         readAuthorCookie(r),
+		ResourceCounts: counts,
+		TotalNotes:     totalNotes,
+	}
+}
+
+func (s *Server) fetchResourcesWithStats(ctx context.Context, kind domain.ResourceKind, namespace, query string) ([]domain.ResourceSummary, error) {
+	items, err := s.inspector.ListResources(ctx, kind, namespace)
+	if err != nil {
+		return nil, err
+	}
+	stats, err := s.notes.StatsByKind(ctx, kind, namespace)
+	if err != nil {
+		s.logger.Warn("stats lookup failed", "kind", kind, "err", err)
+		stats = map[string]domain.NoteStats{}
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	filtered := make([]domain.ResourceSummary, 0, len(items))
+	for _, it := range items {
+		if st, ok := stats[it.Ref.Key()]; ok {
+			it.NoteCount = st.Total
+			it.PinnedNoteCount = st.Pinned
+			it.HighestSeverity = st.HighestSeverity
+		}
+		if q != "" && !matchesQuery(it, q) {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	return filtered, nil
+}
+
+func matchesQuery(it domain.ResourceSummary, q string) bool {
+	if strings.Contains(strings.ToLower(it.Ref.Name), q) ||
+		strings.Contains(strings.ToLower(it.Ref.Namespace), q) ||
+		strings.Contains(strings.ToLower(it.Status), q) ||
+		strings.Contains(strings.ToLower(it.NodeName), q) {
+		return true
+	}
+	for _, img := range it.Images {
+		if strings.Contains(strings.ToLower(img), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseResourceRefPath(r *http.Request) (domain.ResourceRef, domain.KindSpec, error) {
+	spec, ok := domain.LookupKind(r.PathValue("kind"))
+	if !ok {
+		return domain.ResourceRef{}, domain.KindSpec{}, fmt.Errorf("unsupported resource kind")
+	}
+	ns := r.PathValue("namespace")
+	if ns == "_cluster" {
+		ns = ""
+	}
+	name := r.PathValue("name")
+	ref, err := (domain.ResourceRef{
+		Kind:      spec.Kind,
+		Namespace: ns,
+		Name:      name,
+	}).Normalize()
+	if err != nil {
+		return domain.ResourceRef{}, domain.KindSpec{}, err
+	}
+	return ref, spec, nil
+}
+
+func buildNoteFilter(kindRaw, ns, sevRaw, query string) domain.NoteFilter {
+	f := domain.NoteFilter{
+		Namespace: strings.TrimSpace(ns),
+		Query:     strings.TrimSpace(query),
+	}
+	if spec, ok := domain.LookupKind(kindRaw); ok {
+		f.Kind = spec.Kind
+	}
+	if strings.TrimSpace(sevRaw) != "" {
+		f.Severity = domain.ParseSeverity(sevRaw)
+	}
+	return f
+}
+
+func parseID(raw string) (int64, error) {
+	return strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+}
+
+func readAuthorCookie(r *http.Request) string {
+	c, err := r.Cookie(authorCookieName)
+	if err != nil {
+		return ""
+	}
+	val, err := url.QueryUnescape(c.Value)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+func setAuthorCookie(w http.ResponseWriter, author string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     authorCookieName,
+		Value:    url.QueryEscape(author),
+		Path:     "/",
+		MaxAge:   60 * 60 * 24 * 365,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func renderTempl(w http.ResponseWriter, r *http.Request, status int, c templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = c.Render(r.Context(), w)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

@@ -1,0 +1,127 @@
+package templates
+
+import (
+	"fmt"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+// NotesFeedData renders the global team notes feed across all tracked K8s resources.
+type NotesFeedData struct {
+	Shell            ShellData
+	Notes            []domain.Note
+	SelectedKind     string
+	SelectedSeverity string
+}
+
+templ NotesFeedPage(data NotesFeedData) {
+	@Layout(data.Shell, "All Team Notes") {
+		<header class="topbar">
+			<div class="topbar-left">
+				<h1 class="page-title">All Team Notes</h1>
+				<span class="ro-badge">Shared Knowledge Base</span>
+			</div>
+			<form
+				id="notes-feed-filter"
+				class="topbar-controls"
+				hx-get="/ui/notes-feed"
+				hx-target="#notes-feed-wrap"
+				hx-swap="innerHTML"
+				hx-trigger="change, submit, notesChanged from:body"
+			>
+				<select name="kind" class="control-select" aria-label="Filter by kind">
+					<option value="">All Kinds</option>
+					for _, spec := range domain.SupportedKinds() {
+						<option value={ string(spec.Kind) } selected?={ data.SelectedKind == string(spec.Kind) }>
+							{ spec.Plural }
+						</option>
+					}
+				</select>
+				<select name="ns" class="control-select" aria-label="Filter by namespace">
+					<option value="">All Namespaces</option>
+					for _, ns := range data.Shell.Namespaces {
+						<option value={ ns } selected?={ data.Shell.SelectedNS == ns }>{ ns }</option>
+					}
+				</select>
+				<select name="severity" class="control-select" aria-label="Filter by severity">
+					<option value="">All Severities</option>
+					<option value="incident" selected?={ data.SelectedSeverity == "incident" }>Incident</option>
+					<option value="warning" selected?={ data.SelectedSeverity == "warning" }>Warning</option>
+					<option value="runbook" selected?={ data.SelectedSeverity == "runbook" }>Runbook</option>
+					<option value="info" selected?={ data.SelectedSeverity == "info" }>Info</option>
+				</select>
+				<input
+					type="search"
+					name="q"
+					value={ data.Shell.SearchQuery }
+					placeholder="Search notes, tags, authors…"
+					class="control-input search-input"
+					hx-get="/ui/notes-feed"
+					hx-target="#notes-feed-wrap"
+					hx-include="#notes-feed-filter"
+					hx-trigger="keyup changed delay:200ms, search"
+				/>
+			</form>
+		</header>
+		<main class="workspace-body">
+			<div id="notes-feed-wrap">
+				@NotesFeedList(data.Notes)
+			</div>
+		</main>
+	}
+}
+
+templ NotesFeedList(notes []domain.Note) {
+	if len(notes) == 0 {
+		<div class="table-card">
+			<div class="empty-state">
+				<h3>No team notes match your filter</h3>
+				<div>Select any Namespace, Deployment, or Pod to add your first shared note.</div>
+			</div>
+		</div>
+	} else {
+		<div class="feed-grid">
+			for _, n := range notes {
+				<div class={ noteCardClass(n) }>
+					<div class="note-card-header">
+						<div class="note-meta">
+							<button
+								type="button"
+								class="feed-resource-link"
+								hx-get={ drawerURL(n.Ref()) }
+								hx-target="#inspector-drawer"
+								hx-swap="innerHTML"
+							>
+								<span class="kind-badge">{ string(n.ResourceKind) }</span>
+								if n.Namespace != "" {
+									<span class="ns-chip">{ n.Namespace }</span>
+								}
+								<span>{ n.ResourceName }</span>
+							</button>
+							<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+							if n.Pinned {
+								<span class="pin-tag">★ Pinned</span>
+							}
+						</div>
+						<div class="note-meta">
+							<span class="author-avatar">{ authorInitials(n.Author) }</span>
+							<span class="note-author">{ n.Author }</span>
+							<span class="note-time">{ formatTimestamp(n.UpdatedAt) }</span>
+						</div>
+					</div>
+					<div class="note-body">{ n.Body }</div>
+					if len(n.Tags) > 0 {
+						<div class="note-tags">
+							for _, tag := range n.Tags {
+								<span class="tag-chip">#{ tag }</span>
+							}
+						</div>
+					}
+				</div>
+			}
+		</div>
+		<div style="margin-top: 10px; font-size: 11px; color: var(--text-muted);">
+			Showing { fmt.Sprintf("%d", len(notes)) } team note(s)
+		</div>
+	}
+}

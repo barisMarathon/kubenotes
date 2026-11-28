@@ -1,0 +1,391 @@
+package templates
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+// DrawerData populates the FreeLens-style right-hand inspector drawer.
+type DrawerData struct {
+	Detail         domain.ResourceDetail
+	KindSpec       domain.KindSpec
+	Notes          []domain.Note
+	InheritedNotes []domain.Note // Parent Deployment notes shown on Pods
+	DefaultAuthor  string
+	Now            time.Time
+	FormError      string
+}
+
+templ ResourceDrawer(data DrawerData) {
+	<div
+		class="drawer-backdrop"
+		hx-get="/ui/drawer/close"
+		hx-target="#inspector-drawer"
+		hx-swap="innerHTML"
+	></div>
+	<aside class="drawer-panel" role="dialog" aria-label="Resource inspector">
+		<div class="drawer-header">
+			<div class="drawer-title-group">
+				<div class="drawer-kind-row">
+					<span class="kind-badge">{ data.KindSpec.Singular }</span>
+					if data.Detail.Summary.Ref.Namespace != "" {
+						<span class="ns-chip">{ data.Detail.Summary.Ref.Namespace }</span>
+					}
+					<span class={ statusClass(data.Detail.Summary.StatusTone) }>
+						<span class={ dotClass(data.Detail.Summary.StatusTone) }></span>
+						{ data.Detail.Summary.Status }
+					</span>
+				</div>
+				<h2 class="drawer-name">{ data.Detail.Summary.Ref.Name }</h2>
+			</div>
+			<button
+				type="button"
+				class="btn btn-ghost"
+				hx-get="/ui/drawer/close"
+				hx-target="#inspector-drawer"
+				hx-swap="innerHTML"
+				aria-label="Close inspector"
+			>
+				✕ Close
+			</button>
+		</div>
+		<div class="drawer-body">
+			<!-- Team Notes Section (Primary Focus) -->
+			<section class="drawer-section" id="notes-section">
+				@NotesSection(data.Detail.Summary.Ref, data.Notes, data.DefaultAuthor, data.FormError)
+			</section>
+
+			<!-- Inherited Parent Deployment Notes when viewing a Pod -->
+			if data.Detail.Summary.OwnerRef != nil {
+				<section class="inherited-banner">
+					<div class="drawer-section-header">
+						<h3 class="drawer-section-title">
+							Parent Deployment · { data.Detail.Summary.OwnerRef.Name }
+						</h3>
+						<button
+							type="button"
+							class="btn btn-ghost"
+							hx-get={ drawerURL(*data.Detail.Summary.OwnerRef) }
+							hx-target="#inspector-drawer"
+							hx-swap="innerHTML"
+						>
+							Open Deployment →
+						</button>
+					</div>
+					if len(data.InheritedNotes) == 0 {
+						<div style="font-size: 12px; color: var(--text-muted);">
+							No notes on parent deployment yet. Notes added on the deployment persist across pod restarts.
+						</div>
+					} else {
+						<div class="notes-stack">
+							for _, n := range data.InheritedNotes {
+								<div class="note-card">
+									<div class="note-card-header">
+										<div class="note-meta">
+											<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+											<span class="note-author">{ n.Author }</span>
+											<span class="note-time">{ formatTimestamp(n.UpdatedAt) }</span>
+										</div>
+									</div>
+									<div class="note-body">{ n.Body }</div>
+								</div>
+							}
+						</div>
+					}
+				</section>
+			}
+
+			<!-- Read-Only Resource Metadata -->
+			<section class="drawer-section">
+				<div class="drawer-section-header">
+					<h3 class="drawer-section-title">Resource Metadata (Read-Only)</h3>
+					<span class="ro-badge">Inspect Only</span>
+				</div>
+				<div class="kv-grid">
+					<div class="kv-key">Created</div>
+					<div class="kv-val">
+						{ domain.FormatAge(data.Detail.Summary.CreatedAt, data.Now) } ago ({ formatTimestamp(data.Detail.Summary.CreatedAt) })
+					</div>
+					if data.Detail.Summary.Ready != "" {
+						<div class="kv-key">Ready</div>
+						<div class="kv-val">{ data.Detail.Summary.Ready }</div>
+					}
+					for _, k := range sortedKeys(data.Detail.Extra) {
+						<div class="kv-key">{ k }</div>
+						<div class="kv-val">{ data.Detail.Extra[k] }</div>
+					}
+				</div>
+				if len(data.Detail.Summary.Labels) > 0 {
+					<div style="margin-top: 10px;">
+						<div class="kv-key" style="margin-bottom: 4px;">Labels</div>
+						<div class="label-list">
+							for _, k := range sortedKeys(data.Detail.Summary.Labels) {
+								<span class="label-chip">{ k }={ data.Detail.Summary.Labels[k] }</span>
+							}
+						</div>
+					</div>
+				}
+			</section>
+
+			<!-- Containers (for Pods and Deployments) -->
+			if len(data.Detail.Containers) > 0 {
+				<section class="drawer-section">
+					<div class="drawer-section-header">
+						<h3 class="drawer-section-title">Containers ({ fmt.Sprintf("%d", len(data.Detail.Containers)) })</h3>
+					</div>
+					<div class="child-link-list">
+						for _, c := range data.Detail.Containers {
+							<div class="note-card" style="padding: 8px 10px;">
+								<div class="note-card-header">
+									<span class="mono" style="font-weight: 600;">{ c.Name }</span>
+									<span class="mono" style="font-size: 11px; color: var(--text-secondary);">
+										{ c.State }
+										if c.Restarts > 0 {
+											· { fmt.Sprintf("%d restarts", c.Restarts) }
+										}
+									</span>
+								</div>
+								<div class="mono" style="font-size: 11px; color: var(--text-muted); word-break: break-all;">
+									{ c.Image }
+								</div>
+							</div>
+						}
+					</div>
+				</section>
+			}
+
+			<!-- Child Pods (for Deployments and Namespaces) -->
+			if len(data.Detail.ChildPods) > 0 {
+				<section class="drawer-section">
+					<div class="drawer-section-header">
+						<h3 class="drawer-section-title">Pods ({ fmt.Sprintf("%d", len(data.Detail.ChildPods)) })</h3>
+					</div>
+					<div class="child-link-list">
+						for _, pod := range data.Detail.ChildPods {
+							<button
+								type="button"
+								class="child-link"
+								hx-get={ drawerURL(pod.Ref) }
+								hx-target="#inspector-drawer"
+								hx-swap="innerHTML"
+							>
+								<span class="mono">{ pod.Ref.Name }</span>
+								<span class={ statusClass(pod.StatusTone) }>
+									<span class={ dotClass(pod.StatusTone) }></span>
+									{ pod.Status } ({ pod.Ready })
+								</span>
+							</button>
+						}
+					</div>
+				</section>
+			}
+		</div>
+	</aside>
+}
+
+templ NotesSection(ref domain.ResourceRef, notes []domain.Note, defaultAuthor string, formError string) {
+	<div class="drawer-section-header">
+		<h3 class="drawer-section-title">
+			Shared Team Notes ({ fmt.Sprintf("%d", len(notes)) })
+		</h3>
+		<span style="font-size: 11px; color: var(--text-muted);">Visible to everyone on this cluster</span>
+	</div>
+
+	if formError != "" {
+		<div class="alert-banner">{ formError }</div>
+	}
+
+	<form
+		class="note-form"
+		hx-post="/ui/notes"
+		hx-target="#notes-section"
+		hx-swap="innerHTML"
+	>
+		<input type="hidden" name="kind" value={ string(ref.Kind) }/>
+		<input type="hidden" name="namespace" value={ ref.Namespace }/>
+		<input type="hidden" name="name" value={ ref.Name }/>
+
+		<div class="note-form-row">
+			<select name="severity" class="control-select" aria-label="Note severity">
+				<option value="info">Info</option>
+				<option value="runbook">Runbook</option>
+				<option value="warning">Warning</option>
+				<option value="incident">Incident</option>
+			</select>
+			<input
+				type="text"
+				name="author"
+				value={ defaultAuthor }
+				placeholder="Author name"
+				class="control-input"
+				style="width: 130px;"
+			/>
+			<input
+				type="text"
+				name="tags"
+				placeholder="Tags (e.g. oncall, oom)"
+				class="control-input"
+				style="flex: 1; min-width: 120px;"
+			/>
+		</div>
+
+		<textarea
+			name="body"
+			class="note-textarea"
+			placeholder="Add operational context, incident findings, or runbook steps for your team…"
+			required
+		></textarea>
+
+		<div class="note-form-footer">
+			<label class="checkbox-label">
+				<input type="checkbox" name="pinned" value="true"/>
+				Pin to top
+			</label>
+			<button type="submit" class="btn btn-primary">Add Team Note</button>
+		</div>
+	</form>
+
+	if len(notes) == 0 {
+		<div style="text-align: center; padding: 18px 10px; color: var(--text-muted); font-size: 12px;">
+			No team notes attached to this resource yet.
+		</div>
+	} else {
+		<div class="notes-stack">
+			for _, n := range notes {
+				@NoteCard(n)
+			}
+		</div>
+	}
+}
+
+templ NoteCard(n domain.Note) {
+	<article
+		id={ fmt.Sprintf("note-card-%d", n.ID) }
+		class={ noteCardClass(n) }
+	>
+		<div class="note-card-header">
+			<div class="note-meta">
+				<span class="author-avatar">{ authorInitials(n.Author) }</span>
+				<span class="note-author">{ n.Author }</span>
+				<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+				if n.Pinned {
+					<span class="pin-tag">★ Pinned</span>
+				}
+				<span class="note-time" title={ formatTimestamp(n.UpdatedAt) }>{ formatTimestamp(n.UpdatedAt) }</span>
+			</div>
+			<div class="note-actions">
+				<button
+					type="button"
+					class="btn btn-ghost"
+					hx-post={ fmt.Sprintf("/ui/notes/%d/pin", n.ID) }
+					hx-target="#notes-section"
+					hx-swap="innerHTML"
+					title="Toggle pin"
+				>
+					if n.Pinned {
+						Unpin
+					} else {
+						Pin
+					}
+				</button>
+				<button
+					type="button"
+					class="btn btn-ghost"
+					hx-get={ fmt.Sprintf("/ui/notes/%d/edit", n.ID) }
+					hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
+					hx-swap="outerHTML"
+				>
+					Edit
+				</button>
+				<button
+					type="button"
+					class="btn btn-ghost btn-danger"
+					hx-delete={ fmt.Sprintf("/ui/notes/%d", n.ID) }
+					hx-target="#notes-section"
+					hx-swap="innerHTML"
+					hx-confirm="Delete this team note?"
+				>
+					Delete
+				</button>
+			</div>
+		</div>
+		<div class="note-body">{ n.Body }</div>
+		if len(n.Tags) > 0 {
+			<div class="note-tags">
+				for _, tag := range n.Tags {
+					<span class="tag-chip">#{ tag }</span>
+				}
+			</div>
+		}
+	</article>
+}
+
+templ NoteEditForm(n domain.Note) {
+	<form
+		id={ fmt.Sprintf("note-card-%d", n.ID) }
+		class="note-form"
+		hx-put={ fmt.Sprintf("/ui/notes/%d", n.ID) }
+		hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
+		hx-swap="outerHTML"
+	>
+		<div class="note-form-row">
+			<select name="severity" class="control-select">
+				for _, sev := range domain.AllSeverities() {
+					<option value={ string(sev) } selected?={ n.Severity == sev }>{ strings.Title(string(sev)) }</option>
+				}
+			</select>
+			<input
+				type="text"
+				name="tags"
+				value={ strings.Join(n.Tags, ", ") }
+				placeholder="Tags (comma-separated)"
+				class="control-input"
+				style="flex: 1;"
+			/>
+		</div>
+		<textarea name="body" class="note-textarea" required>{ n.Body }</textarea>
+		<div class="note-form-footer">
+			<label class="checkbox-label">
+				<input type="checkbox" name="pinned" value="true" checked?={ n.Pinned }/>
+				Pinned
+			</label>
+			<div class="note-actions">
+				<button
+					type="button"
+					class="btn"
+					hx-get={ fmt.Sprintf("/ui/notes/%d/card", n.ID) }
+					hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
+					hx-swap="outerHTML"
+				>
+					Cancel
+				</button>
+				<button type="submit" class="btn btn-primary">Save Changes</button>
+			</div>
+		</div>
+	</form>
+}
+
+func noteCardClass(n domain.Note) string {
+	cls := "note-card"
+	if n.Severity == domain.SeverityIncident {
+		cls += " sev-incident"
+	} else if n.Severity == domain.SeverityWarning {
+		cls += " sev-warning"
+	} else if n.Pinned {
+		cls += " pinned"
+	}
+	return cls
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

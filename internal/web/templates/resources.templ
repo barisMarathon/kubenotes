@@ -1,0 +1,199 @@
+package templates
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+// ResourcePageData renders a FreeLens-style resource listing page or fragment.
+type ResourcePageData struct {
+	Shell      ShellData
+	KindSpec   domain.KindSpec
+	Items      []domain.ResourceSummary
+	Now        time.Time
+	FilterNote string
+}
+
+templ ResourcesPage(data ResourcePageData) {
+	@Layout(data.Shell, data.KindSpec.Plural) {
+		<header class="topbar">
+			<div class="topbar-left">
+				<h1 class="page-title">{ data.KindSpec.Plural }</h1>
+				<span class="ro-badge">Read-Only View</span>
+				<span id="table-loading" class="htmx-indicator">Syncing…</span>
+			</div>
+			<div class="topbar-controls">
+				<form
+					id="resource-filter-form"
+					class="topbar-controls"
+					hx-get={ fmt.Sprintf("/ui/resources/%s", data.KindSpec.Kind) }
+					hx-target="#resource-table-wrap"
+					hx-swap="innerHTML"
+					hx-indicator="#table-loading"
+					hx-trigger="change, submit, notesChanged from:body"
+				>
+					if data.KindSpec.Namespaced {
+						<select
+							name="ns"
+							class="control-select"
+							aria-label="Filter by namespace"
+						>
+							<option value="" selected?={ data.Shell.SelectedNS == "" }>All Namespaces</option>
+							for _, ns := range data.Shell.Namespaces {
+								<option value={ ns } selected?={ data.Shell.SelectedNS == ns }>{ ns }</option>
+							}
+						</select>
+					}
+					<input
+						type="search"
+						name="q"
+						value={ data.Shell.SearchQuery }
+						placeholder={ fmt.Sprintf("Filter %s…", strings.ToLower(data.KindSpec.Plural)) }
+						class="control-input search-input"
+						hx-get={ fmt.Sprintf("/ui/resources/%s", data.KindSpec.Kind) }
+						hx-target="#resource-table-wrap"
+						hx-include="#resource-filter-form"
+						hx-trigger="keyup changed delay:200ms, search"
+						hx-indicator="#table-loading"
+					/>
+					<button type="submit" class="btn" title="Refresh from cluster">Refresh</button>
+				</form>
+				<form
+					class="author-box"
+					hx-post="/ui/author"
+					hx-swap="none"
+					hx-trigger="change delay:300ms"
+				>
+					<label for="global-author">Author</label>
+					<input
+						id="global-author"
+						name="author"
+						type="text"
+						value={ data.Shell.Author }
+						placeholder="your-name"
+						class="author-input"
+						title="Your display name attached to new team notes"
+					/>
+				</form>
+			</div>
+		</header>
+		<main class="workspace-body">
+			if data.Shell.ErrorMessage != "" {
+				<div class="alert-banner">{ data.Shell.ErrorMessage }</div>
+			}
+			<div id="resource-table-wrap">
+				@ResourceTable(data)
+			</div>
+		</main>
+	}
+}
+
+templ ResourceTable(data ResourcePageData) {
+	<div class="table-card">
+		<div class="table-meta-bar">
+			<span>
+				Showing <strong>{ fmt.Sprintf("%d", len(data.Items)) }</strong> { strings.ToLower(data.KindSpec.Plural) }
+				if data.KindSpec.Namespaced && data.Shell.SelectedNS != "" {
+					in namespace <span class="mono">{ data.Shell.SelectedNS }</span>
+				}
+			</span>
+			<span>Click any resource to inspect metadata and team notes</span>
+		</div>
+		if len(data.Items) == 0 {
+			<div class="empty-state">
+				<h3>No { strings.ToLower(data.KindSpec.Plural) } found</h3>
+				<div>Try selecting a different namespace or clearing the filter.</div>
+			</div>
+		} else {
+			<table class="k8s-table">
+				<thead>
+					<tr>
+						<th>Name</th>
+						if data.KindSpec.Namespaced {
+							<th>Namespace</th>
+						}
+						if data.KindSpec.Kind == domain.KindDeployment || data.KindSpec.Kind == domain.KindPod {
+							<th>Ready</th>
+						}
+						<th>Status</th>
+						if data.KindSpec.Kind == domain.KindPod {
+							<th>Restarts</th>
+							<th>Node</th>
+						}
+						if data.KindSpec.Kind == domain.KindDeployment {
+							<th>Images</th>
+						}
+						if data.KindSpec.Kind == domain.KindNamespace {
+							<th>Labels</th>
+						}
+						<th>Age</th>
+						<th>Team Notes</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, item := range data.Items {
+						<tr
+							hx-get={ drawerURL(item.Ref) }
+							hx-target="#inspector-drawer"
+							hx-swap="innerHTML"
+						>
+							<td class="resource-name-cell">
+								{ item.Ref.Name }
+								if item.OwnerRef != nil {
+									<span class="sub-owner">deploy/{ item.OwnerRef.Name }</span>
+								}
+							</td>
+							if data.KindSpec.Namespaced {
+								<td><span class="ns-chip">{ item.Ref.Namespace }</span></td>
+							}
+							if data.KindSpec.Kind == domain.KindDeployment || data.KindSpec.Kind == domain.KindPod {
+								<td class="mono">{ item.Ready }</td>
+							}
+							<td>
+								<span class={ statusClass(item.StatusTone) }>
+									<span class={ dotClass(item.StatusTone) }></span>
+									{ item.Status }
+								</span>
+							</td>
+							if data.KindSpec.Kind == domain.KindPod {
+								<td class="mono">{ fmt.Sprintf("%d", item.Restarts) }</td>
+								<td class="mono">{ item.NodeName }</td>
+							}
+							if data.KindSpec.Kind == domain.KindDeployment {
+								<td>
+									<div class="image-list" title={ strings.Join(item.Images, ", ") }>
+										{ strings.Join(item.Images, ", ") }
+									</div>
+								</td>
+							}
+							if data.KindSpec.Kind == domain.KindNamespace {
+								<td class="mono">{ fmt.Sprintf("%d labels", len(item.Labels)) }</td>
+							}
+							<td class="mono">{ domain.FormatAge(item.CreatedAt, data.Now) }</td>
+							<td>
+								<span class={ notePillClass(item.HighestSeverity, item.NoteCount) }>
+									if item.NoteCount == 0 {
+										+ Note
+									} else {
+										if item.PinnedNoteCount > 0 {
+											<span>★</span>
+										}
+										<span>{ fmt.Sprintf("%d", item.NoteCount) }</span>
+										if item.NoteCount == 1 {
+											<span>note</span>
+										} else {
+											<span>notes</span>
+										}
+									}
+								</span>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	</div>
+}

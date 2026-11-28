@@ -1,0 +1,232 @@
+package templates
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+// ShellData holds global chrome state shared by full-page views.
+type ShellData struct {
+	ActiveNav      string // "namespaces", "deployments", "pods", "notes"
+	Cluster        domain.ClusterInfo
+	Namespaces     []string
+	SelectedNS     string
+	SearchQuery    string
+	Author         string
+	ResourceCounts map[domain.ResourceKind]int
+	TotalNotes     int
+	ErrorMessage   string
+}
+
+templ Layout(data ShellData, title string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>{ title } — KubeNotes</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<script src="/static/htmx.min.js"></script>
+		</head>
+		<body>
+			<div class="app-shell">
+				@Sidebar(data)
+				<div class="main-area">
+					{ children... }
+				</div>
+			</div>
+			<div id="inspector-drawer" class="drawer-container"></div>
+			<script>
+				// Close inspector drawer with Escape key.
+				document.addEventListener("keydown", function (e) {
+					if (e.key === "Escape") {
+						const drawer = document.getElementById("inspector-drawer");
+						if (drawer) drawer.innerHTML = "";
+					}
+				});
+			</script>
+		</body>
+	</html>
+}
+
+templ Sidebar(data ShellData) {
+	<aside class="sidebar">
+		<div class="sidebar-brand">
+			<div class="brand-row">
+				<div class="brand-logo">KN</div>
+				<div>
+					<div class="brand-title">KubeNotes</div>
+					<div class="brand-sub">Team Cluster Notebook</div>
+				</div>
+			</div>
+			<div class="cluster-pill">
+				<span class="cluster-name" title={ data.Cluster.Name }>
+					if data.Cluster.Connected {
+						<span class="dot dot-ok"></span>
+					} else {
+						<span class="dot dot-error"></span>
+					}
+					{ data.Cluster.Name }
+				</span>
+				<span class="ro-badge" title="KubeNotes uses strictly read-only Kubernetes RBAC (get/list/watch)">
+					RO
+				</span>
+			</div>
+		</div>
+		<nav class="sidebar-nav">
+			<div>
+				<div class="nav-section-title">Cluster</div>
+				<div class="nav-list">
+					for _, spec := range domain.SupportedKinds() {
+						if spec.Category == "Cluster" {
+							@navKindLink(spec, data)
+						}
+					}
+				</div>
+			</div>
+			<div>
+				<div class="nav-section-title">Workloads</div>
+				<div class="nav-list">
+					for _, spec := range domain.SupportedKinds() {
+						if spec.Category == "Workloads" {
+							@navKindLink(spec, data)
+						}
+					}
+				</div>
+			</div>
+			<div>
+				<div class="nav-section-title">Team Knowledge</div>
+				<div class="nav-list">
+					<a
+						href={ templ.SafeURL(notesNavURL(data.SelectedNS)) }
+						class={ "nav-item", templ.KV("active", data.ActiveNav == "notes") }
+					>
+						<span class="nav-item-label">All Team Notes</span>
+						<span class="nav-count">{ fmt.Sprintf("%d", data.TotalNotes) }</span>
+					</a>
+				</div>
+			</div>
+		</nav>
+		<div class="sidebar-footer">
+			<div>
+				Read-Only Mode
+				if data.Cluster.Version != "" {
+					· { data.Cluster.Version }
+				}
+			</div>
+			<div>Cannot create or modify K8s resources</div>
+		</div>
+	</aside>
+}
+
+templ navKindLink(spec domain.KindSpec, data ShellData) {
+	<a
+		href={ templ.SafeURL(resourceNavURL(spec.Kind, data.SelectedNS)) }
+		class={ "nav-item", templ.KV("active", data.ActiveNav == string(spec.Kind)) }
+	>
+		<span class="nav-item-label">{ spec.Plural }</span>
+		<span class="nav-count">{ fmt.Sprintf("%d", data.ResourceCounts[spec.Kind]) }</span>
+	</a>
+}
+
+func resourceNavURL(kind domain.ResourceKind, ns string) string {
+	if ns != "" && kind != domain.KindNamespace {
+		return fmt.Sprintf("/resources/%s?ns=%s", kind, ns)
+	}
+	return fmt.Sprintf("/resources/%s", kind)
+}
+
+func notesNavURL(ns string) string {
+	if ns != "" {
+		return fmt.Sprintf("/notes?ns=%s", ns)
+	}
+	return "/notes"
+}
+
+func drawerURL(ref domain.ResourceRef) string {
+	ns := ref.Namespace
+	if ns == "" {
+		ns = "_cluster"
+	}
+	return fmt.Sprintf("/ui/drawer/%s/%s/%s", ref.Kind, ns, ref.Name)
+}
+
+func authorInitials(author string) string {
+	a := strings.TrimSpace(author)
+	if a == "" {
+		return "?"
+	}
+	parts := strings.Fields(a)
+	if len(parts) >= 2 {
+		return strings.ToUpper(parts[0][:1] + parts[1][:1])
+	}
+	if len(a) >= 2 {
+		return strings.ToUpper(a[:2])
+	}
+	return strings.ToUpper(a)
+}
+
+func formatTimestamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+func statusClass(tone string) string {
+	switch tone {
+	case "ok":
+		return "status-badge status-ok"
+	case "warn":
+		return "status-badge status-warn"
+	case "error":
+		return "status-badge status-error"
+	default:
+		return "status-badge status-muted"
+	}
+}
+
+func dotClass(tone string) string {
+	switch tone {
+	case "ok":
+		return "dot dot-ok"
+	case "warn":
+		return "dot dot-warn"
+	case "error":
+		return "dot dot-error"
+	default:
+		return "dot dot-muted"
+	}
+}
+
+func notePillClass(sev domain.Severity, count int) string {
+	if count == 0 {
+		return "note-pill note-pill-empty"
+	}
+	switch sev {
+	case domain.SeverityIncident:
+		return "note-pill note-pill-incident"
+	case domain.SeverityWarning:
+		return "note-pill note-pill-warning"
+	case domain.SeverityRunbook:
+		return "note-pill note-pill-runbook"
+	default:
+		return "note-pill note-pill-info"
+	}
+}
+
+func severityBadgeClass(sev domain.Severity) string {
+	switch sev {
+	case domain.SeverityIncident:
+		return "sev-badge sev-incident"
+	case domain.SeverityWarning:
+		return "sev-badge sev-warning"
+	case domain.SeverityRunbook:
+		return "sev-badge sev-runbook"
+	default:
+		return "sev-badge sev-info"
+	}
+}
