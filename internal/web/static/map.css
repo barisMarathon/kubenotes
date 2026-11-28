@@ -350,6 +350,30 @@
   --orb-glow: rgba(232, 121, 249, 0.28);
 }
 
+/* Cluster Framed Containment Arena */
+.cluster-frame {
+  background: rgba(17, 23, 33, 0.48);
+  border: 2px solid rgba(56, 189, 248, 0.28);
+  box-shadow: 0 0 42px rgba(56, 189, 248, 0.14);
+  border-radius: 30px;
+  padding: 22px 32px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 860px;
+  min-height: 520px;
+}
+
+.cluster-frame-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
 /* Cluster Arena */
 .orbs-arena {
   display: flex;
@@ -358,7 +382,8 @@
   justify-content: center;
   gap: 48px 54px;
   max-width: 1240px;
-  padding: 20px;
+  padding: 26px 24px 30px;
+  flex: 1;
 }
 
 /* Orb Container + Independent Drag Translate + Floating Physics */
@@ -618,11 +643,12 @@
   border: 2px solid color-mix(in srgb, var(--orb-ring) 38%, transparent);
   box-shadow: 0 0 42px color-mix(in srgb, var(--orb-glow) 55%, transparent);
   border-radius: 30px;
-  padding: 22px 30px 36px;
+  padding: 22px 34px 48px;
   display: flex;
   flex-direction: column;
   gap: 26px;
-  min-width: 780px;
+  min-width: 860px;
+  min-height: 520px;
 }
 
 .ns-membrane-header {

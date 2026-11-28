@@ -15,6 +15,8 @@
   const COLLISION_GAP = 14;          // Breathing room between bubbles (world px)
   const COLLISION_STIFFNESS = 135;   // Soft spring separation acceleration (1/s^2)
   const COLLISION_BOUNCE = 0.35;     // Gentle elastic restitution on bump
+  const WALL_BOUNCE = 0.42;          // Soft ricochet off parent rectangle walls
+  const WALL_PAD = 18;               // Inner padding from rectangle border (world px)
   const JELLY_STIFFNESS = 190;       // Soft-body squish spring frequency
   const JELLY_DAMPING = 14;          // Smooth settle with ~1.5 subtle oscillations
   const ZOOM_EASE = 14;              // Smooth wheel zoom interpolation speed
@@ -139,6 +141,82 @@
     body.jellyV = clamp(body.jellyV + impulse, -1.6, 1.6);
   }
 
+  function measureBoundsBox(el, worldRect, invZoom) {
+    const box = el.closest("[data-bounds-box]");
+    if (!box) return null;
+
+    const br = box.getBoundingClientRect();
+    let topPx = br.top;
+    const header = box.querySelector("[data-bounds-header]");
+    if (header) {
+      topPx = Math.max(topPx, header.getBoundingClientRect().bottom);
+    }
+
+    return {
+      left: (br.left - worldRect.left) * invZoom + WALL_PAD,
+      right: (br.right - worldRect.left) * invZoom - WALL_PAD,
+      top: (topPx - worldRect.top) * invZoom + WALL_PAD,
+      bottom: (br.bottom - worldRect.top) * invZoom - WALL_PAD,
+    };
+  }
+
+  function constrainToBounds(b, bounce) {
+    if (!b.bounds) return false;
+    let minCx = b.bounds.left + b.radius;
+    let maxCx = b.bounds.right - b.radius;
+    let minCy = b.bounds.top + b.radius;
+    let maxCy = b.bounds.bottom - b.radius;
+
+    if (minCx > maxCx) {
+      const mid = (b.bounds.left + b.bounds.right) / 2;
+      minCx = mid;
+      maxCx = mid;
+    }
+    if (minCy > maxCy) {
+      const mid = (b.bounds.top + b.bounds.bottom) / 2;
+      minCy = mid;
+      maxCy = mid;
+    }
+
+    let hit = false;
+    const cx = b.baseX + b.x;
+    const cy = b.baseY + b.y;
+
+    if (cx < minCx) {
+      b.x = minCx - b.baseX;
+      if (bounce && b.vx < 0) {
+        b.vx = -b.vx * WALL_BOUNCE;
+        if (Math.abs(b.vx) > 30) pulseJelly(b, 0.2);
+      }
+      hit = true;
+    } else if (cx > maxCx) {
+      b.x = maxCx - b.baseX;
+      if (bounce && b.vx > 0) {
+        b.vx = -b.vx * WALL_BOUNCE;
+        if (Math.abs(b.vx) > 30) pulseJelly(b, 0.2);
+      }
+      hit = true;
+    }
+
+    if (cy < minCy) {
+      b.y = minCy - b.baseY;
+      if (bounce && b.vy < 0) {
+        b.vy = -b.vy * WALL_BOUNCE;
+        if (Math.abs(b.vy) > 30) pulseJelly(b, -0.2);
+      }
+      hit = true;
+    } else if (cy > maxCy) {
+      b.y = maxCy - b.baseY;
+      if (bounce && b.vy > 0) {
+        b.vy = -b.vy * WALL_BOUNCE;
+        if (Math.abs(b.vy) > 30) pulseJelly(b, -0.2);
+      }
+      hit = true;
+    }
+
+    return hit;
+  }
+
   function rebuildBodies() {
     const { world } = getEls();
     state.bodies = [];
@@ -168,6 +246,7 @@
         el,
         orbEl: el.querySelector(".orb"),
         radius,
+        bounds: measureBoundsBox(el, worldRect, invZoom),
         baseX: curCenterX - ox,
         baseY: curCenterY - oy,
         x: ox,
@@ -177,6 +256,8 @@
         jelly: 0,
         jellyV: 0,
       };
+      // Ensure restored positions always stay neatly inside their parent rectangle.
+      constrainToBounds(body, false);
       state.bodies.push(body);
       state.bodyMap.set(id, body);
       applyBodyVisual(body);
@@ -371,6 +452,7 @@
         if (Math.hypot(b.vx, b.vy) > 3) {
           b.x += b.vx * dt;
           b.y += b.vy * dt;
+          constrainToBounds(b, true);
           b.vx *= orbDamp;
           b.vy *= orbDamp;
           bodiesMoved = true;
@@ -379,7 +461,10 @@
         } else if (b.vx !== 0 || b.vy !== 0) {
           b.vx = 0;
           b.vy = 0;
+          constrainToBounds(b, false);
         }
+      } else {
+        constrainToBounds(b, false);
       }
 
       // Soft-body jelly spring integration.
@@ -428,6 +513,12 @@
 
     if (state.bodies.length > 0) {
       state.bodies.forEach((b) => {
+        if (b.bounds) {
+          if (b.bounds.left - WALL_PAD < minX) minX = b.bounds.left - WALL_PAD;
+          if (b.bounds.top - 72 < minY) minY = b.bounds.top - 72;
+          if (b.bounds.right + WALL_PAD > maxX) maxX = b.bounds.right + WALL_PAD;
+          if (b.bounds.bottom + WALL_PAD > maxY) maxY = b.bounds.bottom + WALL_PAD;
+        }
         const cx = b.baseX + b.x;
         const cy = b.baseY + b.y;
         if (cx - b.radius < minX) minX = cx - b.radius;
@@ -641,6 +732,7 @@
       const b = activeInteraction.body;
       b.x = activeInteraction.origX + dx / state.zoom;
       b.y = activeInteraction.origY + dy / state.zoom;
+      constrainToBounds(b, false);
       b.vx = 0;
       b.vy = 0;
       applyBodyVisual(b);

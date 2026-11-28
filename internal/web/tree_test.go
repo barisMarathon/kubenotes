@@ -39,6 +39,8 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		"id=\"btn-zoom-out\"",
 		"id=\"btn-zoom-fit\"",
 		"id=\"btn-layout-reset\"",
+		"id=\"btn-stage-reset\"",
+		"data-bounds-box=\"true\"",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("expected %q in /map HTML", want)

@@ -241,6 +241,15 @@ templ MapStage(stage MapStageData) {
 		</div>
 
 		<div class="stage-actions">
+			<button
+				type="button"
+				class="btn"
+				id="btn-stage-reset"
+				onclick="window.KubeNotesMap && window.KubeNotesMap.resetLayout()"
+				title="Reset all circles and zoom back to default layout"
+			>
+				↺ Reset View
+			</button>
 			if stage.FocusedNS != nil {
 				if stage.ExpandAll {
 					<button
@@ -276,7 +285,7 @@ templ MapStage(stage MapStageData) {
 					}
 				</button>
 			} else {
-				<span class="stage-hint">Drag map to pan · Scroll to zoom · Drag circles to arrange · Click circle for subtree</span>
+				<span class="stage-hint">Drag map to pan · Scroll to zoom · Drag circles inside the arena · Click circle for subtree</span>
 			}
 		</div>
 	</div>
@@ -303,7 +312,16 @@ templ ClusterOrbsView(stage MapStageData) {
 			<p>Clear your search filter or check cluster connectivity.</p>
 		</div>
 	} else {
-		<div class="orbs-arena cluster-arena">
+		<div class="cluster-frame" data-bounds-box="true">
+			<div class="cluster-frame-header" data-bounds-header="true">
+				<div class="ns-membrane-title">
+					<span class="legend-orb-dot orb-cyan"></span>
+					<h2>Cluster Namespaces</h2>
+					<span class="ns-summary-chip">{ fmt.Sprintf("%d Namespaces", len(stage.Namespaces)) }</span>
+				</div>
+				<span class="stage-hint">Click any Namespace circle to open its workloads · Click <strong>✎</strong> for team notes</span>
+			</div>
+			<div class="orbs-arena cluster-arena">
 			for idx, ns := range stage.Namespaces {
 				<div
 					class={ orbWrapperClass(ns.Palette, ns.HighestSubtreeSeverity, idx) }
@@ -364,13 +382,14 @@ templ ClusterOrbsView(stage MapStageData) {
 					}
 				</div>
 			}
+			</div>
 		</div>
 	}
 }
 
 templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
-	<div class={ "ns-membrane " + ns.Palette }>
-		<div class="ns-membrane-header">
+	<div class={ "ns-membrane " + ns.Palette } data-bounds-box="true">
+		<div class="ns-membrane-header" data-bounds-header="true">
 			<div class="ns-membrane-title">
 				<span class={ "legend-orb-dot " + ns.Palette }></span>
 				<h2>{ ns.Resource.Ref.Name }</h2>
