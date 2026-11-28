@@ -1,0 +1,118 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/barismarathon/kubernotes
+  TEMPL_VERSION: v0.3.857
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Templ, vet, and test in golang:1.24-alpine
+        run: |
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GOPATH=/tmp/go \
+            -e GOCACHE=/tmp/go-build \
+            -e GOMODCACHE=/tmp/go/pkg/mod \
+            -e PATH=/tmp/go/bin:/usr/local/go/bin:/usr/bin:/bin \
+            -e TEMPL_VERSION="${TEMPL_VERSION}" \
+            -v "${PWD}:/src" \
+            -w /src \
+            golang:1.24-alpine \
+            sh -ec '
+              go install "github.com/a-h/templ/cmd/templ@${TEMPL_VERSION}"
+              templ generate
+              go vet ./...
+              go test -count=1 ./...
+            '
+
+      - name: Verify generated *_templ.go files are up to date
+        run: git diff --exit-code
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image tag
+        id: meta
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require deploy key
+        env:
+          KEY: ${{ secrets.GITOPS_DEPLOY_KEY }}
+        run: test -n "$KEY" || { echo "::error::GITOPS_DEPLOY_KEY secret is missing"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          repository: barisMarathon/devops-marathon-gitops
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+
+      - name: Bump image tag
+        run: |
+          sed -i "s/^\(\s*newTag:\).*/\1 ${{ needs.build.outputs.tag }}/" manifests/kubenotes/kustomization.yaml
+          git diff
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifests/kubenotes/kustomization.yaml
+          git diff --cached --quiet && { echo "Tag unchanged, nothing to deploy"; exit 0; }
+          git commit -m "deploy(kubenotes): ${{ needs.build.outputs.tag }}"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            echo "Push attempt ${i}/3 failed, retrying in 5s..."
+            sleep 5
+          done
+          exit 1
