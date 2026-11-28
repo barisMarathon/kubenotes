@@ -9,6 +9,8 @@
 A strictly read-only, interactive bubble map and shared team notebook for Kubernetes — built so Engineers and IT Support see the same live truth without digging through Slack threads.
 
 <p>
+  <a href="https://kubenotes.devopsdelisi.fun/"><strong>🌐 Live Demo (My Real Cluster)</strong></a>
+  &nbsp;·&nbsp;
   <a href="#21-second-product-tour"><strong>▶ Watch 1080p Tour (with Audio)</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/TECHNICAL.md"><strong>Technical &amp; Architecture Docs →</strong></a>
@@ -17,6 +19,7 @@ A strictly read-only, interactive bubble map and shared team notebook for Kubern
 </p>
 
 <p>
+  <a href="https://kubenotes.devopsdelisi.fun/"><img src="https://img.shields.io/badge/Live_Demo-kubenotes.devopsdelisi.fun-10b981?style=flat-square" alt="Live Demo on Real Cluster" /></a>
   <img src="https://img.shields.io/badge/Kubernetes_RBAC-Read--Only_(get%2Flist%2Fwatch)-2ea043?style=flat-square" alt="Read-Only RBAC" />
   <img src="https://img.shields.io/badge/Stack-Go_%2B_Templ_%2B_HTMX-3d90ce?style=flat-square" alt="Go + Templ + HTMX" />
   <img src="https://img.shields.io/badge/Mobile-Responsive_%2B_PWA-8b5cf6?style=flat-square" alt="Mobile PWA" />
@@ -26,6 +29,11 @@ A strictly read-only, interactive bubble map and shared team notebook for Kubern
 </div>
 
 ---
+
+> [!TIP]
+> **Explore KubeNotes live on my real portfolio Kubernetes cluster:** [**https://kubenotes.devopsdelisi.fun/**](https://kubenotes.devopsdelisi.fun/)
+>
+> Drag the live **Namespace** and **Pod** bubbles (including the **Argo CD** GitOps showcase), pinch-to-zoom on mobile, or install it as a phone PWA. All team notes, internal IPs, nodes, and infrastructure namespaces are strictly redacted on the public preview.
 
 ## 21-Second Product Tour
 
@@ -75,7 +83,7 @@ Enforced at **both** the Kubernetes RBAC `ClusterRole` level and inside the Go K
 | :--- | :--- |
 | **DevOps / SREs** | Bubble Map + FreeLens-style Table View, persistent Deployment/Pod runbooks & incident notes, friendly aliases, and full Kubernetes metadata. |
 | **IT Support** | Instant **Active Issues** status bar, plain-English **Simple Mode**, and engineer-written customer guidance — zero `kubectl` required. |
-| **Visitors / Showcase** | Optional sanitized **Live Preview** (`/demo`) displaying live namespace and pod bubbles while strictly hiding team notes, IPs, nodes, images, and internal infrastructure. |
+| **Visitors / Showcase** | Sanitized **Live Preview** on my real cluster at [**kubenotes.devopsdelisi.fun**](https://kubenotes.devopsdelisi.fun/) displaying live namespace and pod bubbles while strictly hiding team notes, IPs, nodes, images, and internal infrastructure. |
 
 ---
 
