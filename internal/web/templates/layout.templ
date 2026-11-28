@@ -10,8 +10,9 @@ import (
 
 // ShellData holds global chrome state shared by full-page views.
 type ShellData struct {
-	ActiveNav      string // "namespaces", "deployments", "pods", "notes"
+	ActiveNav      string // "map", "namespaces", "deployments", "pods", "notes", "users"
 	Cluster        domain.ClusterInfo
+	CurrentUser    domain.User
 	Namespaces     []string
 	SelectedNS     string
 	SearchQuery    string
@@ -89,26 +90,28 @@ templ Sidebar(data ShellData) {
 					</a>
 				</div>
 			</div>
-			<div>
-				<div class="nav-section-title">Cluster</div>
-				<div class="nav-list">
-					for _, spec := range domain.SupportedKinds() {
-						if spec.Category == "Cluster" {
-							@navKindLink(spec, data)
+			if data.CurrentUser.CanUseK8sMode() {
+				<div>
+					<div class="nav-section-title">Cluster</div>
+					<div class="nav-list">
+						for _, spec := range domain.SupportedKinds() {
+							if spec.Category == "Cluster" {
+								@navKindLink(spec, data)
+							}
 						}
-					}
+					</div>
 				</div>
-			</div>
-			<div>
-				<div class="nav-section-title">Workloads</div>
-				<div class="nav-list">
-					for _, spec := range domain.SupportedKinds() {
-						if spec.Category == "Workloads" {
-							@navKindLink(spec, data)
+				<div>
+					<div class="nav-section-title">Workloads</div>
+					<div class="nav-list">
+						for _, spec := range domain.SupportedKinds() {
+							if spec.Category == "Workloads" {
+								@navKindLink(spec, data)
+							}
 						}
-					}
+					</div>
 				</div>
-			</div>
+			}
 			<div>
 				<div class="nav-section-title">Team Knowledge</div>
 				<div class="nav-list">
@@ -121,6 +124,20 @@ templ Sidebar(data ShellData) {
 					</a>
 				</div>
 			</div>
+			if data.CurrentUser.CanManageUsers() {
+				<div>
+					<div class="nav-section-title">Administration</div>
+					<div class="nav-list">
+						<a
+							href="/admin/users"
+							class={ "nav-item", templ.KV("active", data.ActiveNav == "users") }
+						>
+							<span class="nav-item-label">Users &amp; Roles</span>
+							<span class="nav-count">Admin</span>
+						</a>
+					</div>
+				</div>
+			}
 		</nav>
 		<div class="sidebar-footer">
 			<div>
@@ -132,6 +149,30 @@ templ Sidebar(data ShellData) {
 			<div>Cannot create or modify K8s resources</div>
 		</div>
 	</aside>
+}
+
+templ UserHeaderMenu(u domain.User) {
+	<div class="user-menu">
+		<span class="user-pill" title={ fmt.Sprintf("Signed in as %s (%s)", u.Username, domain.RoleLabel(u.Role)) }>
+			<span class="author-avatar">{ authorInitials(u.Name()) }</span>
+			<span class="user-pill-name">{ u.Name() }</span>
+			<span class={ roleBadgeClass(u.Role) }>{ domain.RoleLabel(u.Role) }</span>
+		</span>
+		<form method="POST" action="/logout" style="margin: 0;">
+			<button type="submit" class="btn btn-ghost" title="Sign out">Sign Out</button>
+		</form>
+	</div>
+}
+
+func roleBadgeClass(r domain.Role) string {
+	switch r {
+	case domain.RoleAdmin:
+		return "role-badge role-admin"
+	case domain.RoleEngineer:
+		return "role-badge role-engineer"
+	default:
+		return "role-badge role-support"
+	}
 }
 
 templ navKindLink(spec domain.KindSpec, data ShellData) {

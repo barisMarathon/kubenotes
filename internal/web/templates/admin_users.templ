@@ -1,0 +1,211 @@
+package templates
+
+import (
+	"fmt"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+type AdminUsersData struct {
+	Shell       ShellData
+	Users       []domain.User
+	CurrentUser domain.User
+	FlashOK     string
+	FlashErr    string
+}
+
+templ AdminUsersPage(data AdminUsersData) {
+	@Layout(data.Shell, "User Management") {
+		<header class="topbar">
+			<div class="topbar-left">
+				<h1 class="page-title">User Management</h1>
+				<span class="role-badge role-admin">Admin Only</span>
+			</div>
+			<div class="topbar-controls">
+				<a href="/map" class="btn">← Back to Map</a>
+				@UserHeaderMenu(data.CurrentUser)
+			</div>
+		</header>
+		<main class="workspace-body">
+			<div class="role-legend-grid">
+				<div class="role-legend-card">
+					<span class="role-badge role-admin">Admin</span>
+					<div>Full access: manage users, cluster notes, friendly names, and K8s views.</div>
+				</div>
+				<div class="role-legend-card">
+					<span class="role-badge role-engineer">Engineer</span>
+					<div>Ops team: Bubble Map + K8s Table views, create/edit/resolve notes, set friendly names.</div>
+				</div>
+				<div class="role-legend-card">
+					<span class="role-badge role-support">IT Support</span>
+					<div>Clean view-only status board: Simple Bubble Map, Active Issues, and read-only team notes.</div>
+				</div>
+			</div>
+
+			<div id="admin-users-panel">
+				@AdminUsersPanel(data)
+			</div>
+		</main>
+	}
+}
+
+templ AdminUsersPanel(data AdminUsersData) {
+	if data.FlashOK != "" {
+		<div class="ok-banner">{ data.FlashOK }</div>
+	}
+	if data.FlashErr != "" {
+		<div class="alert-banner">{ data.FlashErr }</div>
+	}
+
+	<section class="table-card" style="margin-bottom: 18px; padding: 14px 16px;">
+		<div class="drawer-section-header" style="margin-bottom: 10px;">
+			<h2 class="drawer-section-title">Create New Account</h2>
+			<span style="font-size: 11px; color: var(--text-muted);">Passwords are stored with bcrypt; never visible after creation</span>
+		</div>
+		<form
+			class="admin-create-form"
+			hx-post="/admin/users"
+			hx-target="#admin-users-panel"
+			hx-swap="innerHTML"
+		>
+			<input
+				type="text"
+				name="username"
+				placeholder="Username (e.g. ece or it-desk)"
+				required
+				class="control-input"
+			/>
+			<input
+				type="text"
+				name="display_name"
+				placeholder="Display Name (e.g. Ece / IT Support)"
+				class="control-input"
+			/>
+			<select name="role" class="control-select" aria-label="User role">
+				<option value="support">IT Support (View-Only Simple Map)</option>
+				<option value="engineer">Engineer (Notes + K8s Views)</option>
+				<option value="admin">Admin (Full + User Management)</option>
+			</select>
+			<input
+				type="password"
+				name="password"
+				placeholder="Initial Password (min 8 chars)"
+				minlength="8"
+				required
+				class="control-input"
+			/>
+			<button type="submit" class="btn btn-primary">+ Create User</button>
+		</form>
+	</section>
+
+	<section class="table-card">
+		<div class="table-meta-bar">
+			<span><strong>{ fmt.Sprintf("%d", len(data.Users)) }</strong> registered account(s)</span>
+			<span>Disabling or resetting password immediately revokes active sessions</span>
+		</div>
+		<table class="k8s-table admin-users-table">
+			<thead>
+				<tr>
+					<th>User</th>
+					<th>Role</th>
+					<th>Status</th>
+					<th>Reset Password</th>
+					<th>Actions</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, u := range data.Users {
+					<tr style="cursor: default;">
+						<td>
+							<div style="display: flex; align-items: center; gap: 8px;">
+								<span class="author-avatar">{ authorInitials(u.Name()) }</span>
+								<div>
+									<div style="font-weight: 600;">
+										{ u.Name() }
+										if u.ID == data.CurrentUser.ID {
+											<span class="ns-chip" style="margin-left: 6px;">you</span>
+										}
+									</div>
+									<div class="mono" style="font-size: 11px; color: var(--text-muted);">{ u.Username }</div>
+								</div>
+							</div>
+						</td>
+						<td>
+							<form
+								hx-post={ fmt.Sprintf("/admin/users/%d/role", u.ID) }
+								hx-target="#admin-users-panel"
+								hx-swap="innerHTML"
+								hx-trigger="change"
+							>
+								<select name="role" class="control-select" aria-label="Change user role">
+									for _, r := range domain.AllRoles() {
+										<option value={ string(r) } selected?={ u.Role == r }>
+											{ domain.RoleLabel(r) }
+										</option>
+									}
+								</select>
+							</form>
+						</td>
+						<td>
+							if u.Active {
+								<span class="status-badge status-ok"><span class="dot dot-ok"></span>Active</span>
+							} else {
+								<span class="status-badge status-muted"><span class="dot dot-muted"></span>Disabled</span>
+							}
+						</td>
+						<td>
+							<form
+								class="inline-pw-form"
+								hx-post={ fmt.Sprintf("/admin/users/%d/password", u.ID) }
+								hx-target="#admin-users-panel"
+								hx-swap="innerHTML"
+							>
+								<input
+									type="password"
+									name="new_password"
+									placeholder="New password (8+)"
+									minlength="8"
+									required
+									class="control-input"
+									style="width: 148px;"
+								/>
+								<button type="submit" class="btn">Set</button>
+							</form>
+						</td>
+						<td>
+							<div class="note-actions">
+								if u.ID != data.CurrentUser.ID {
+									<button
+										type="button"
+										class="btn btn-ghost"
+										hx-post={ fmt.Sprintf("/admin/users/%d/toggle", u.ID) }
+										hx-target="#admin-users-panel"
+										hx-swap="innerHTML"
+									>
+										if u.Active {
+											Disable
+										} else {
+											Enable
+										}
+									</button>
+									<button
+										type="button"
+										class="btn btn-ghost btn-danger"
+										hx-delete={ fmt.Sprintf("/admin/users/%d", u.ID) }
+										hx-target="#admin-users-panel"
+										hx-swap="innerHTML"
+										hx-confirm={ fmt.Sprintf("Delete user %s permanently?", u.Username) }
+									>
+										Delete
+									</button>
+								} else {
+									<span style="font-size: 11px; color: var(--text-muted);">Current session</span>
+								}
+							</div>
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</section>
+}

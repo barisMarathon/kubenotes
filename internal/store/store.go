@@ -8,11 +8,35 @@ import (
 )
 
 var (
-	// ErrNotFound is returned when a requested note does not exist.
-	ErrNotFound = errors.New("note not found")
-	// ErrInvalidInput is returned when note input fails validation.
-	ErrInvalidInput = errors.New("invalid note input")
+	// ErrNotFound is returned when a requested record does not exist.
+	ErrNotFound = errors.New("not found")
+	// ErrInvalidInput is returned when input fails validation.
+	ErrInvalidInput = errors.New("invalid input")
+	// ErrConflict is returned when a unique constraint (such as username) is violated.
+	ErrConflict = errors.New("already exists")
+	// ErrInvalidCredentials is returned when login credentials are incorrect or the account is disabled.
+	ErrInvalidCredentials = errors.New("invalid username or password")
+	// ErrLastAdmin is returned when an operation would remove or disable the last active admin account.
+	ErrLastAdmin = errors.New("cannot remove or disable the last active admin")
 )
+
+// UserStore defines the persistence contract for KubeNotes users and login sessions.
+type UserStore interface {
+	CountUsers(ctx context.Context) (int, error)
+	ListUsers(ctx context.Context) ([]domain.User, error)
+	GetUser(ctx context.Context, id int64) (domain.User, error)
+	GetUserByUsername(ctx context.Context, username string) (domain.User, error)
+	CreateUser(ctx context.Context, in domain.CreateUserInput) (domain.User, error)
+	Authenticate(ctx context.Context, username, password string) (domain.User, error)
+	UpdateUserRole(ctx context.Context, id int64, role domain.Role) (domain.User, error)
+	SetUserActive(ctx context.Context, id int64, active bool) (domain.User, error)
+	ResetPassword(ctx context.Context, id int64, newPassword string) error
+	DeleteUser(ctx context.Context, id int64) error
+	CreateSession(ctx context.Context, userID int64, ttlSeconds int64) (domain.Session, error)
+	GetUserBySession(ctx context.Context, rawToken string) (domain.User, error)
+	DeleteSession(ctx context.Context, rawToken string) error
+	DeleteUserSessions(ctx context.Context, userID int64) error
+}
 
 // NoteStore defines the persistence contract for team-shared Kubernetes resource notes.
 // The initial prototype uses SQLite on a PVC; future iterations can plug in PostgreSQL

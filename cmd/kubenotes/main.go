@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/barisMarathon/kubenotes/internal/domain"
 	"github.com/barisMarathon/kubenotes/internal/k8s"
 	"github.com/barisMarathon/kubenotes/internal/store/sqlite"
 	"github.com/barisMarathon/kubenotes/internal/web"
@@ -25,16 +27,37 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	noteStore, err := sqlite.Open(*dbPath)
+	dbStore, err := sqlite.Open(*dbPath)
 	if err != nil {
-		logger.Error("failed to initialize note store", "db", *dbPath, "err", err)
+		logger.Error("failed to initialize sqlite store", "db", *dbPath, "err", err)
 		os.Exit(1)
 	}
 	defer func() {
-		if err := noteStore.Close(); err != nil {
-			logger.Warn("error closing note store", "err", err)
+		if err := dbStore.Close(); err != nil {
+			logger.Warn("error closing sqlite store", "err", err)
 		}
 	}()
+
+	// Optional declarative bootstrap for the initial Admin account via env vars (only when DB has 0 users).
+	if count, cErr := dbStore.CountUsers(context.Background()); cErr == nil && count == 0 {
+		adminUser := strings.TrimSpace(os.Getenv("KUBENOTES_ADMIN_USER"))
+		adminPass := os.Getenv("KUBENOTES_ADMIN_PASSWORD")
+		adminName := strings.TrimSpace(os.Getenv("KUBENOTES_ADMIN_NAME"))
+		if adminUser != "" && adminPass != "" {
+			if _, uErr := dbStore.CreateUser(context.Background(), domain.CreateUserInput{
+				Username:    adminUser,
+				DisplayName: adminName,
+				Role:        domain.RoleAdmin,
+				Password:    adminPass,
+			}); uErr != nil {
+				logger.Error("failed to bootstrap initial admin account from env", "username", adminUser, "err", uErr)
+				os.Exit(1)
+			}
+			logger.Info("bootstrapped initial admin account from environment", "username", adminUser)
+		} else {
+			logger.Info("no users configured yet — visit /setup to create the initial Admin account")
+		}
+	}
 
 	inspector, err := k8s.Connect(*kubeconfig, *clusterName)
 	if err != nil {
@@ -42,7 +65,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := web.NewServer(inspector, noteStore, logger)
+	srv := web.NewServer(inspector, dbStore, dbStore, logger)
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           srv,
