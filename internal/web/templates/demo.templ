@@ -68,12 +68,13 @@ templ DemoPage(data DemoPageData) {
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
 			<title>KubeNotes — Live Kubernetes Cluster Preview</title>
+			@PWAHead()
 			<link rel="stylesheet" href="/static/app.css"/>
 			<link rel="stylesheet" href="/static/map.css"/>
 			<script src="/static/htmx.min.js"></script>
 			<script src="/static/map.js" defer></script>
 		</head>
-		<body class="map-body">
+		<body class="map-body demo-page-body">
 			<div class="map-shell">
 				<!-- Top Public Showcase HUD -->
 				<header class="map-hud">
@@ -87,9 +88,38 @@ templ DemoPage(data DemoPageData) {
 						</a>
 						<span class="demo-live-badge" title="Live read-only feed from a running Kubernetes cluster">
 							<span class="dot dot-ok"></span>
-							LIVE PREVIEW
+							<span class="demo-live-text">LIVE PREVIEW</span>
 						</span>
 						<span class="ro-badge" title="Strictly read-only RBAC — zero cluster mutation permissions">READ-ONLY</span>
+					</div>
+
+					<!-- Compact Mobile-Only Minimalistic Action Row -->
+					<div class="hud-mobile-actions">
+						<button
+							type="button"
+							class="hud-icon-btn"
+							data-toggle-panel="filter"
+							aria-label="Filter namespaces or pods"
+							aria-expanded="false"
+							title="Search &amp; Filter"
+						>
+							⌕
+						</button>
+						if data.SignedIn {
+							<a href="/map" class="btn btn-primary demo-signin-btn hud-mobile-signin">Workspace</a>
+						} else {
+							<a href="/login" class="btn btn-primary demo-signin-btn hud-mobile-signin">Sign In</a>
+						}
+						<button
+							type="button"
+							class="hud-icon-btn"
+							data-toggle-panel="menu"
+							aria-label="More options"
+							aria-expanded="false"
+							title="Menu"
+						>
+							☰
+						</button>
 					</div>
 
 					<div class="hud-right">
@@ -130,36 +160,48 @@ templ DemoPage(data DemoPageData) {
 							<button type="submit" class="btn" title="Refresh live cluster state">↻</button>
 						</form>
 
-						<a
-							href="https://github.com/barisMarathon"
-							target="_blank"
-							rel="noopener noreferrer"
-							class="btn demo-creator-link"
-							title="Created by barisMarathon on GitHub"
-						>
-							by <strong>barisMarathon</strong>
-						</a>
+						<div class="hud-menu-group">
+							<a
+								href="https://github.com/barisMarathon"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="btn demo-creator-link"
+								title="Created by barisMarathon on GitHub"
+							>
+								by <strong>barisMarathon</strong>
+							</a>
 
-						<a
-							href="https://github.com/barisMarathon/kubenotes"
-							target="_blank"
-							rel="noopener noreferrer"
-							class="btn demo-github-link"
-						>
-							GitHub ↗
-						</a>
+							<a
+								href="https://github.com/barisMarathon/kubenotes"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="btn demo-github-link"
+							>
+								GitHub ↗
+							</a>
+
+							<button
+								type="button"
+								class="btn demo-install-btn"
+								data-pwa-install
+								hidden
+								title="Install KubeNotes as an app on your device"
+							>
+								⬇ Install App
+							</button>
+						</div>
 
 						if data.SignedIn {
-							<a href="/map" class="btn btn-primary demo-signin-btn">Open Workspace →</a>
+							<a href="/map" class="btn btn-primary demo-signin-btn hud-desktop-signin">Open Workspace →</a>
 						} else {
-							<a href="/login" class="btn btn-primary demo-signin-btn">Sign In →</a>
+							<a href="/login" class="btn btn-primary demo-signin-btn hud-desktop-signin">Sign In →</a>
 						}
 						<span id="demo-loading" class="htmx-indicator">Syncing…</span>
 					</div>
 				</header>
 
-				<!-- Welcoming Hero Ribbon for Repo Visitors -->
-				<section class="demo-hero-strip">
+				<!-- Dismissible Welcoming Hero Ribbon for Repo Visitors -->
+				<section id="demo-hero-strip" class="demo-hero-strip">
 					<div class="demo-hero-copy">
 						<h1 class="demo-hero-title">Welcome to KubeNotes</h1>
 						<p class="demo-hero-desc">
@@ -167,12 +209,31 @@ templ DemoPage(data DemoPageData) {
 							Drag the bubbles, scroll to zoom, and click any <strong>Namespace</strong> to explore its live <strong>Pods</strong>.
 						</p>
 					</div>
-					<div class="demo-feature-pills">
-						<span class="demo-pill">Zero Write RBAC</span>
-						<span class="demo-pill">Interactive Physics Map</span>
-						<span class="demo-pill">Team Notes Private to Signed-In Users</span>
+					<div class="demo-hero-right">
+						<div class="demo-feature-pills">
+							<span class="demo-pill">Zero Write RBAC</span>
+							<span class="demo-pill">Interactive Physics Map</span>
+							<span class="demo-pill">Team Notes Private to Signed-In Users</span>
+						</div>
+						<button
+							type="button"
+							id="btn-dismiss-hero"
+							class="hero-dismiss-btn"
+							aria-label="Dismiss welcome banner"
+							title="Hide welcome banner"
+						>
+							✕
+						</button>
 					</div>
 				</section>
+				<script>
+					try {
+						if (localStorage.getItem("kubenotes_demo_hero_dismissed") === "1") {
+							var h = document.getElementById("demo-hero-strip");
+							if (h) h.classList.add("is-dismissed");
+						}
+					} catch (e) {}
+				</script>
 
 				<!-- Infinite Pannable & Zoomable Bubble Canvas -->
 				<main class="map-canvas">
@@ -189,8 +250,8 @@ templ DemoPage(data DemoPageData) {
 						<span class="zoom-readout" id="zoom-readout" title="Current zoom level">100%</span>
 						<button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out (-)">−</button>
 						<div class="zoom-divider"></div>
-						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-zoom-fit" title="Fit all circles to screen (0)">⌖ Fit</button>
-						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-layout-reset" title="Reset circle positions">↺ Reset</button>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-zoom-fit" title="Fit all circles to screen (0)">⌖<span class="zoom-label"> Fit</span></button>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-layout-reset" title="Reset circle positions">↺<span class="zoom-label"> Reset</span></button>
 					</div>
 
 					<!-- Compact Visual Legend -->
@@ -224,7 +285,7 @@ templ DemoPage(data DemoPageData) {
 }
 
 templ DemoStage(stage DemoStageData) {
-	<div class="stage-bar">
+	<div class={ "stage-bar", templ.KV("stage-bar-root", stage.FocusedNS == nil) }>
 		<div class="stage-breadcrumbs">
 			<button
 				type="button"

@@ -66,6 +66,12 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 
+	// PWA manifest, root-scoped service worker, and touch/favicon icons (always unauthenticated).
+	s.mux.HandleFunc("GET /manifest.webmanifest", s.serveStaticAsset("static/manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=3600"))
+	s.mux.HandleFunc("GET /sw.js", s.serveStaticAsset("static/sw.js", "application/javascript; charset=utf-8", "no-cache"))
+	s.mux.HandleFunc("GET /apple-touch-icon.png", s.serveStaticAsset("static/apple-touch-icon.png", "image/png", "public, max-age=86400"))
+	s.mux.HandleFunc("GET /favicon.ico", s.serveStaticAsset("static/icon-192.png", "image/png", "public, max-age=86400"))
+
 	// Health / probes (always unauthenticated for Kubernetes liveness/readiness).
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleHealthz)
@@ -122,6 +128,21 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/notes", s.requireRole(opsRoles, s.handleAPICreateNote))
 	s.mux.HandleFunc("PUT /api/v1/notes/{id}", s.requireRole(opsRoles, s.handleAPIUpdateNote))
 	s.mux.HandleFunc("DELETE /api/v1/notes/{id}", s.requireRole(opsRoles, s.handleAPIDeleteNote))
+}
+
+func (s *Server) serveStaticAsset(embedPath, contentType, cacheControl string) http.HandlerFunc {
+	data, err := staticFS.ReadFile(embedPath)
+	if err != nil {
+		panic(fmt.Errorf("read embedded asset %s: %w", embedPath, err))
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		if cacheControl != "" {
+			w.Header().Set("Cache-Control", cacheControl)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
