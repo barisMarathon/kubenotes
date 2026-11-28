@@ -176,4 +176,38 @@ func TestSQLiteOwnerLinkedPodNotes(t *testing.T) {
 	if err != nil || len(workloadNotes) != 2 || workloadNotes[0].ID != podNote.ID {
 		t.Fatalf("ListWorkloadNotes unexpected result: len=%d err=%v notes=%+v", len(workloadNotes), err, workloadNotes)
 	}
+
+	// Resolving the incident clears ActiveAlertSeverity and removes it from ListActiveIssues.
+	activeBefore, err := s.ListActiveIssues(ctx, "payments")
+	if err != nil || len(activeBefore) != 1 {
+		t.Fatalf("expected 1 active issue before resolve, got len=%d err=%v", len(activeBefore), err)
+	}
+	resolved, err := s.SetStatus(ctx, podNote.ID, domain.StatusResolved)
+	if err != nil || resolved.Status != domain.StatusResolved {
+		t.Fatalf("SetStatus resolved failed: %+v err=%v", resolved, err)
+	}
+	activeAfter, err := s.ListActiveIssues(ctx, "payments")
+	if err != nil || len(activeAfter) != 0 {
+		t.Fatalf("expected 0 active issues after resolve, got len=%d err=%v", len(activeAfter), err)
+	}
+	statsAfter, err := s.StatsByKind(ctx, domain.KindDeployment, "payments")
+	if err != nil || statsAfter[deployRef.Key()].ActiveAlertSeverity != "" {
+		t.Fatalf("expected ActiveAlertSeverity cleared after resolve, got %+v", statsAfter[deployRef.Key()])
+	}
+
+	// Friendly resource profiles (plain-English aliases for IT Support).
+	prof, err := s.UpsertProfile(ctx, domain.ResourceProfile{
+		ResourceKind: domain.KindDeployment,
+		Namespace:    "payments",
+		ResourceName: "checkout-api",
+		DisplayName:  "Card Payment Service",
+		Description:  "Processes online customer checkouts",
+	})
+	if err != nil || prof.DisplayName != "Card Payment Service" {
+		t.Fatalf("UpsertProfile failed: %+v err=%v", prof, err)
+	}
+	allProfiles, err := s.ListProfiles(ctx)
+	if err != nil || allProfiles[deployRef.Key()].Description != "Processes online customer checkouts" {
+		t.Fatalf("ListProfiles unexpected: %+v err=%v", allProfiles, err)
+	}
 }

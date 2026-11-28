@@ -42,7 +42,6 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite works best with a single writer connection in WAL mode.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
@@ -97,39 +96,73 @@ CREATE INDEX IF NOT EXISTS idx_notes_updated
 	}
 
 	// Migration v2: add owner_kind and owner_name for workload lineage (e.g. Pod -> Deployment).
-	var v2Applied int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 2`).Scan(&v2Applied); err != nil {
+	if err := s.runMigration(2, now, func() error {
+		if err := s.addColumnIfMissing("notes", "owner_kind", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := s.addColumnIfMissing("notes", "owner_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_owner ON notes (owner_kind, namespace, owner_name)`)
+		return err
+	}); err != nil {
 		return err
 	}
-	if v2Applied == 0 {
-		hasOwnerKind, err := s.hasColumn("notes", "owner_kind")
-		if err != nil {
+
+	// Migration v3: add note status lifecycle, IT Support message, and friendly resource profiles.
+	if err := s.runMigration(3, now, func() error {
+		if err := s.addColumnIfMissing("notes", "status", "TEXT NOT NULL DEFAULT 'open'"); err != nil {
 			return err
 		}
-		if !hasOwnerKind {
-			if _, err := s.db.Exec(`ALTER TABLE notes ADD COLUMN owner_kind TEXT NOT NULL DEFAULT ''`); err != nil {
-				return err
-			}
-		}
-		hasOwnerName, err := s.hasColumn("notes", "owner_name")
-		if err != nil {
+		if err := s.addColumnIfMissing("notes", "support_message", "TEXT NOT NULL DEFAULT ''"); err != nil {
 			return err
 		}
-		if !hasOwnerName {
-			if _, err := s.db.Exec(`ALTER TABLE notes ADD COLUMN owner_name TEXT NOT NULL DEFAULT ''`); err != nil {
-				return err
-			}
-		}
-		if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_owner ON notes (owner_kind, namespace, owner_name)`); err != nil {
-			return err
-		}
-		if _, err := s.db.Exec(
-			`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)`, now,
-		); err != nil {
-			return err
-		}
+		const profilesTable = `
+CREATE TABLE IF NOT EXISTS resource_profiles (
+	resource_kind TEXT NOT NULL,
+	namespace TEXT NOT NULL DEFAULT '',
+	resource_name TEXT NOT NULL,
+	display_name TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (resource_kind, namespace, resource_name)
+);
+CREATE INDEX IF NOT EXISTS idx_notes_status ON notes (status, severity);
+`
+		_, err := s.db.Exec(profilesTable)
+		return err
+	}); err != nil {
+		return err
 	}
+
 	return nil
+}
+
+func (s *Store) runMigration(version int, now string, fn func() error) error {
+	var applied int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, version).Scan(&applied); err != nil {
+		return err
+	}
+	if applied > 0 {
+		return nil
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)`, version, now)
+	return err
+}
+
+func (s *Store) addColumnIfMissing(table, column, def string) error {
+	exists, err := s.hasColumn(table, column)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err = s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, def))
+	return err
 }
 
 func (s *Store) hasColumn(table, column string) (bool, error) {
@@ -157,7 +190,7 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-const noteSelectCols = `id, resource_kind, namespace, resource_name, owner_kind, owner_name, author, severity, pinned, tags_json, body, created_at, updated_at`
+const noteSelectCols = `id, resource_kind, namespace, resource_name, owner_kind, owner_name, author, severity, status, support_message, pinned, tags_json, body, created_at, updated_at`
 
 func (s *Store) ListByResource(ctx context.Context, ref domain.ResourceRef) ([]domain.Note, error) {
 	norm, err := ref.Normalize()
@@ -169,7 +202,7 @@ func (s *Store) ListByResource(ctx context.Context, ref domain.ResourceRef) ([]d
 		SELECT `+noteSelectCols+`
 		FROM notes
 		WHERE resource_kind = ? AND namespace = ? AND resource_name = ?
-		ORDER BY pinned DESC, updated_at DESC, id DESC
+		ORDER BY (CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) ASC, pinned DESC, updated_at DESC, id DESC
 	`, string(norm.Kind), norm.Namespace, norm.Name)
 	if err != nil {
 		return nil, err
@@ -179,7 +212,6 @@ func (s *Store) ListByResource(ctx context.Context, ref domain.ResourceRef) ([]d
 	return scanNotes(rows)
 }
 
-// ListByOwner returns notes originated on child resources (e.g., Pods) linked to the given owner (e.g., Deployment).
 func (s *Store) ListByOwner(ctx context.Context, owner domain.ResourceRef) ([]domain.Note, error) {
 	norm, err := owner.Normalize()
 	if err != nil {
@@ -190,7 +222,7 @@ func (s *Store) ListByOwner(ctx context.Context, owner domain.ResourceRef) ([]do
 		SELECT `+noteSelectCols+`
 		FROM notes
 		WHERE owner_kind = ? AND namespace = ? AND owner_name = ?
-		ORDER BY pinned DESC, updated_at DESC, id DESC
+		ORDER BY (CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) ASC, pinned DESC, updated_at DESC, id DESC
 	`, string(norm.Kind), norm.Namespace, norm.Name)
 	if err != nil {
 		return nil, err
@@ -200,8 +232,6 @@ func (s *Store) ListByOwner(ctx context.Context, owner domain.ResourceRef) ([]do
 	return scanNotes(rows)
 }
 
-// ListWorkloadNotes returns all notes relevant to a workload controller:
-// both notes created directly on the controller AND child-pod notes linked to it.
 func (s *Store) ListWorkloadNotes(ctx context.Context, owner domain.ResourceRef) ([]domain.Note, error) {
 	norm, err := owner.Normalize()
 	if err != nil {
@@ -213,7 +243,7 @@ func (s *Store) ListWorkloadNotes(ctx context.Context, owner domain.ResourceRef)
 		FROM notes
 		WHERE (resource_kind = ? AND namespace = ? AND resource_name = ?)
 		   OR (owner_kind = ? AND namespace = ? AND owner_name = ?)
-		ORDER BY pinned DESC, updated_at DESC, id DESC
+		ORDER BY (CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) ASC, pinned DESC, updated_at DESC, id DESC
 	`, string(norm.Kind), norm.Namespace, norm.Name, string(norm.Kind), norm.Namespace, norm.Name)
 	if err != nil {
 		return nil, err
@@ -259,7 +289,6 @@ func (s *Store) Create(ctx context.Context, in domain.CreateNoteInput) (domain.N
 		if ownerErr != nil {
 			return domain.Note{}, fmt.Errorf("%w: invalid owner ref: %v", store.ErrInvalidInput, ownerErr)
 		}
-		// Only attach owner lineage when it refers to a different parent resource in the same namespace.
 		if ownerNorm.Namespace == norm.Namespace && (ownerNorm.Kind != norm.Kind || ownerNorm.Name != norm.Name) {
 			ownerKind = string(ownerNorm.Kind)
 			ownerName = ownerNorm.Name
@@ -267,19 +296,22 @@ func (s *Store) Create(ctx context.Context, in domain.CreateNoteInput) (domain.N
 	}
 
 	severity := domain.ParseSeverity(string(in.Severity))
+	status := domain.ParseNoteStatus(string(in.Status))
+	supportMsg := strings.TrimSpace(in.SupportMessage)
+	if len(supportMsg) > 280 {
+		supportMsg = supportMsg[:280]
+	}
+
 	tagsJSON, err := marshalTags(in.Tags)
 	if err != nil {
 		return domain.Note{}, err
 	}
 
-	now := time.Now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
-	pinnedInt := boolToInt(in.Pinned)
-
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO notes (resource_kind, namespace, resource_name, owner_kind, owner_name, author, severity, pinned, tags_json, body, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, string(norm.Kind), norm.Namespace, norm.Name, ownerKind, ownerName, author, string(severity), pinnedInt, tagsJSON, body, nowStr, nowStr)
+		INSERT INTO notes (resource_kind, namespace, resource_name, owner_kind, owner_name, author, severity, status, support_message, pinned, tags_json, body, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, string(norm.Kind), norm.Namespace, norm.Name, ownerKind, ownerName, author, string(severity), string(status), supportMsg, boolToInt(in.Pinned), tagsJSON, body, nowStr, nowStr)
 	if err != nil {
 		return domain.Note{}, err
 	}
@@ -301,6 +333,14 @@ func (s *Store) Update(ctx context.Context, id int64, in domain.UpdateNoteInput)
 		return domain.Note{}, fmt.Errorf("%w: note body cannot be empty", store.ErrInvalidInput)
 	}
 	severity := domain.ParseSeverity(string(in.Severity))
+	status := existing.Status
+	if strings.TrimSpace(string(in.Status)) != "" {
+		status = domain.ParseNoteStatus(string(in.Status))
+	}
+	supportMsg := strings.TrimSpace(in.SupportMessage)
+	if len(supportMsg) > 280 {
+		supportMsg = supportMsg[:280]
+	}
 	pinned := existing.Pinned
 	if in.Pinned != nil {
 		pinned = *in.Pinned
@@ -313,9 +353,24 @@ func (s *Store) Update(ctx context.Context, id int64, in domain.UpdateNoteInput)
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE notes
-		SET severity = ?, pinned = ?, tags_json = ?, body = ?, updated_at = ?
+		SET severity = ?, status = ?, support_message = ?, pinned = ?, tags_json = ?, body = ?, updated_at = ?
 		WHERE id = ?
-	`, string(severity), boolToInt(pinned), tagsJSON, body, nowStr, id)
+	`, string(severity), string(status), supportMsg, boolToInt(pinned), tagsJSON, body, nowStr, id)
+	if err != nil {
+		return domain.Note{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Store) SetStatus(ctx context.Context, id int64, status domain.NoteStatus) (domain.Note, error) {
+	if _, err := s.Get(ctx, id); err != nil {
+		return domain.Note{}, err
+	}
+	normStatus := domain.ParseNoteStatus(string(status))
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE notes SET status = ?, updated_at = ? WHERE id = ?
+	`, string(normStatus), nowStr, id)
 	if err != nil {
 		return domain.Note{}, err
 	}
@@ -353,12 +408,10 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
-// StatsByKind aggregates note counts and highest severity for every resource of the given kind.
-// It includes BOTH direct notes on the resource AND child-resource notes linked via owner_kind/owner_name
-// (so noting on a Pod also marks its owning Deployment).
+// StatsByKind aggregates note counts, active unresolved issues, and highest severities.
 func (s *Store) StatsByKind(ctx context.Context, kind domain.ResourceKind, namespace string) (map[string]domain.NoteStats, error) {
 	query := `
-		SELECT resource_kind, namespace, resource_name, owner_kind, owner_name, severity, pinned
+		SELECT resource_kind, namespace, resource_name, owner_kind, owner_name, severity, status, pinned
 		FROM notes
 		WHERE (resource_kind = ? OR owner_kind = ?)
 	`
@@ -376,9 +429,9 @@ func (s *Store) StatsByKind(ctx context.Context, kind domain.ResourceKind, names
 
 	stats := make(map[string]domain.NoteStats)
 	for rows.Next() {
-		var rKind, ns, name, oKind, oName, sevStr string
+		var rKind, ns, name, oKind, oName, sevStr, statusStr string
 		var pinned int
-		if err := rows.Scan(&rKind, &ns, &name, &oKind, &oName, &sevStr, &pinned); err != nil {
+		if err := rows.Scan(&rKind, &ns, &name, &oKind, &oName, &sevStr, &statusStr, &pinned); err != nil {
 			return nil, err
 		}
 
@@ -399,12 +452,44 @@ func (s *Store) StatsByKind(ctx context.Context, kind domain.ResourceKind, names
 			cur.Pinned++
 		}
 		sev := domain.ParseSeverity(sevStr)
+		st := domain.ParseNoteStatus(statusStr)
 		if domain.SeverityRank(sev) > domain.SeverityRank(cur.HighestSeverity) {
 			cur.HighestSeverity = sev
+		}
+		// Only unresolved incident/warning notes trigger active alert halos!
+		if st != domain.StatusResolved && (sev == domain.SeverityIncident || sev == domain.SeverityWarning) {
+			cur.ActiveIssues++
+			if domain.SeverityRank(sev) > domain.SeverityRank(cur.ActiveAlertSeverity) {
+				cur.ActiveAlertSeverity = sev
+			}
 		}
 		stats[key] = cur
 	}
 	return stats, rows.Err()
+}
+
+func (s *Store) ListActiveIssues(ctx context.Context, namespace string) ([]domain.Note, error) {
+	query := `
+		SELECT ` + noteSelectCols + `
+		FROM notes
+		WHERE status != 'resolved' AND severity IN ('incident', 'warning')
+	`
+	var args []any
+	if strings.TrimSpace(namespace) != "" {
+		query += ` AND (namespace = ? OR (resource_kind = 'namespaces' AND resource_name = ?))`
+		ns := strings.TrimSpace(namespace)
+		args = append(args, ns, ns)
+	}
+	query += `
+		ORDER BY (CASE WHEN severity = 'incident' THEN 0 ELSE 1 END) ASC, pinned DESC, updated_at DESC
+		LIMIT 50
+	`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotes(rows)
 }
 
 func (s *Store) ListAll(ctx context.Context, filter domain.NoteFilter) ([]domain.Note, error) {
@@ -425,15 +510,15 @@ func (s *Store) ListAll(ctx context.Context, filter domain.NoteFilter) ([]domain
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		like := "%" + strings.ToLower(q) + "%"
-		clauses = append(clauses, "(LOWER(body) LIKE ? OR LOWER(resource_name) LIKE ? OR LOWER(owner_name) LIKE ? OR LOWER(author) LIKE ? OR LOWER(tags_json) LIKE ?)")
-		args = append(args, like, like, like, like, like)
+		clauses = append(clauses, "(LOWER(body) LIKE ? OR LOWER(support_message) LIKE ? OR LOWER(resource_name) LIKE ? OR LOWER(owner_name) LIKE ? OR LOWER(author) LIKE ? OR LOWER(tags_json) LIKE ?)")
+		args = append(args, like, like, like, like, like, like)
 	}
 
 	query := `SELECT ` + noteSelectCols + ` FROM notes`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
-	query += " ORDER BY pinned DESC, updated_at DESC, id DESC"
+	query += " ORDER BY (CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) ASC, pinned DESC, updated_at DESC, id DESC"
 	limit := filter.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 200
@@ -454,13 +539,88 @@ func (s *Store) CountAll(ctx context.Context) (int, error) {
 	return count, err
 }
 
+func (s *Store) GetProfile(ctx context.Context, ref domain.ResourceRef) (domain.ResourceProfile, error) {
+	norm, err := ref.Normalize()
+	if err != nil {
+		return domain.ResourceProfile{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	var p domain.ResourceProfile
+	var kindStr, updatedStr string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT resource_kind, namespace, resource_name, display_name, description, updated_at
+		FROM resource_profiles
+		WHERE resource_kind = ? AND namespace = ? AND resource_name = ?
+	`, string(norm.Kind), norm.Namespace, norm.Name).Scan(
+		&kindStr, &p.Namespace, &p.ResourceName, &p.DisplayName, &p.Description, &updatedStr,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ResourceProfile{}, store.ErrNotFound
+	}
+	if err != nil {
+		return domain.ResourceProfile{}, err
+	}
+	p.ResourceKind = domain.ResourceKind(kindStr)
+	p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+	return p, nil
+}
+
+func (s *Store) UpsertProfile(ctx context.Context, p domain.ResourceProfile) (domain.ResourceProfile, error) {
+	norm, err := p.Ref().Normalize()
+	if err != nil {
+		return domain.ResourceProfile{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	display := strings.TrimSpace(p.DisplayName)
+	desc := strings.TrimSpace(p.Description)
+	if len(display) > 80 {
+		display = display[:80]
+	}
+	if len(desc) > 240 {
+		desc = desc[:240]
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO resource_profiles (resource_kind, namespace, resource_name, display_name, description, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(resource_kind, namespace, resource_name)
+		DO UPDATE SET display_name = excluded.display_name, description = excluded.description, updated_at = excluded.updated_at
+	`, string(norm.Kind), norm.Namespace, norm.Name, display, desc, nowStr)
+	if err != nil {
+		return domain.ResourceProfile{}, err
+	}
+	return s.GetProfile(ctx, norm)
+}
+
+func (s *Store) ListProfiles(ctx context.Context) (map[string]domain.ResourceProfile, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT resource_kind, namespace, resource_name, display_name, description, updated_at
+		FROM resource_profiles
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]domain.ResourceProfile)
+	for rows.Next() {
+		var p domain.ResourceProfile
+		var kindStr, updatedStr string
+		if err := rows.Scan(&kindStr, &p.Namespace, &p.ResourceName, &p.DisplayName, &p.Description, &updatedStr); err != nil {
+			return nil, err
+		}
+		p.ResourceKind = domain.ResourceKind(kindStr)
+		p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+		out[p.Ref().Key()] = p
+	}
+	return out, rows.Err()
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
 
 func scanNote(sc rowScanner) (domain.Note, error) {
 	var n domain.Note
-	var kindStr, ownerKindStr, sevStr, tagsJSON, createdStr, updatedStr string
+	var kindStr, ownerKindStr, sevStr, statusStr, tagsJSON, createdStr, updatedStr string
 	var pinnedInt int
 	if err := sc.Scan(
 		&n.ID,
@@ -471,6 +631,8 @@ func scanNote(sc rowScanner) (domain.Note, error) {
 		&n.OwnerName,
 		&n.Author,
 		&sevStr,
+		&statusStr,
+		&n.SupportMessage,
 		&pinnedInt,
 		&tagsJSON,
 		&n.Body,
@@ -482,6 +644,7 @@ func scanNote(sc rowScanner) (domain.Note, error) {
 	n.ResourceKind = domain.ResourceKind(kindStr)
 	n.OwnerKind = domain.ResourceKind(ownerKindStr)
 	n.Severity = domain.ParseSeverity(sevStr)
+	n.Status = domain.ParseNoteStatus(statusStr)
 	n.Pinned = pinnedInt != 0
 	if tagsJSON != "" {
 		_ = json.Unmarshal([]byte(tagsJSON), &n.Tags)

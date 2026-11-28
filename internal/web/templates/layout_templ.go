@@ -149,7 +149,7 @@ func Sidebar(data ShellData) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var6 templ.SafeURL = templ.SafeURL(mapURL(data.SelectedNS, "", false, ""))
+		var templ_7745c5c3_Var6 templ.SafeURL = templ.SafeURL(mapURL(data.SelectedNS, false, true, ""))
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(string(templ_7745c5c3_Var6)))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err

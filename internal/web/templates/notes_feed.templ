@@ -112,6 +112,7 @@ templ NotesFeedList(notes []domain.Note) {
 								</button>
 							}
 							<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+							@NoteStatusPill(n)
 							if n.Pinned {
 								<span class="pin-tag">★ Pinned</span>
 							}
@@ -122,6 +123,11 @@ templ NotesFeedList(notes []domain.Note) {
 							<span class="note-time">{ formatTimestamp(n.UpdatedAt) }</span>
 						</div>
 					</div>
+					if n.SupportMessage != "" {
+						<div class="support-callout">
+							<strong>📣 IT Support Summary:</strong> { n.SupportMessage }
+						</div>
+					}
 					<div class="note-body">{ n.Body }</div>
 					if len(n.Tags) > 0 {
 						<div class="note-tags">

@@ -81,7 +81,7 @@ templ Sidebar(data ShellData) {
 				<div class="nav-section-title">Visualizations</div>
 				<div class="nav-list">
 					<a
-						href={ templ.SafeURL(mapURL(data.SelectedNS, "", false, "")) }
+						href={ templ.SafeURL(mapURL(data.SelectedNS, false, true, "")) }
 						class="nav-item"
 					>
 						<span class="nav-item-label">◉ Bubble Map</span>

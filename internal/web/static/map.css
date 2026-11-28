@@ -224,6 +224,147 @@
   color: var(--text-secondary);
 }
 
+/* Simple vs K8s Mode Pill Toggle */
+.mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(9, 13, 20, 0.85);
+  border: 1px solid var(--border);
+}
+
+.mode-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mode-pill:hover {
+  color: #fff;
+}
+
+.mode-pill.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn-active-toggle {
+  background: rgba(61, 144, 206, 0.22);
+  border-color: rgba(61, 144, 206, 0.55);
+  color: #cfe9ff;
+}
+
+/* Active Issues Triage Strip (IT Support & Ops Live Status Board) */
+.issues-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 18px;
+  font-size: 12px;
+  z-index: 17;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.issues-strip-ok {
+  background: rgba(16, 42, 32, 0.72);
+  color: #a7f3d0;
+}
+
+.issues-strip-sub {
+  color: rgba(167, 243, 208, 0.75);
+  font-size: 11px;
+}
+
+.issues-strip-alert {
+  background: rgba(56, 18, 24, 0.85);
+  border-bottom-color: rgba(239, 91, 91, 0.35);
+  color: #fecaca;
+}
+
+.issues-strip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.issues-pills-scroll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.issue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 20, 28, 0.75);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.issue-chip:hover {
+  transform: translateY(-1px);
+  background: rgba(25, 32, 44, 0.95);
+}
+
+.issue-chip-error {
+  border-color: rgba(239, 91, 91, 0.55);
+}
+
+.issue-chip-warn {
+  border-color: rgba(245, 166, 35, 0.55);
+}
+
+.issue-chip-badge {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 91, 91, 0.25);
+  color: #fca5a5;
+}
+
+.issue-chip-warn .issue-chip-badge {
+  background: rgba(245, 166, 35, 0.25);
+  color: #fcd34d;
+}
+
+.issue-chip-title {
+  font-weight: 700;
+}
+
+.issue-chip-ns {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.issue-chip-msg {
+  color: #e2e8f0;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Infinite Pannable & Zoomable Map Viewport (Google Earth / Agar.io Playground) */
 .map-viewport {
   flex: 1;
@@ -350,40 +491,41 @@
   --orb-glow: rgba(232, 121, 249, 0.28);
 }
 
-/* Cluster Framed Containment Arena */
-.cluster-frame {
-  background: rgba(17, 23, 33, 0.48);
-  border: 2px solid rgba(56, 189, 248, 0.28);
-  box-shadow: 0 0 42px rgba(56, 189, 248, 0.14);
-  border-radius: 30px;
-  padding: 22px 32px 44px;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  min-width: 860px;
-  min-height: 520px;
-}
-
-.cluster-frame-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-/* Cluster Arena */
+/* Free-Floating Cluster Arena (Namespaces are NOT boxed in a rectangle!) */
 .orbs-arena {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 48px 54px;
-  max-width: 1240px;
-  padding: 26px 24px 30px;
+  gap: 52px 58px;
+  max-width: 1260px;
+  padding: 36px 28px;
+}
+
+.pods-arena {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 34px 40px;
+  padding: 26px 20px 32px;
   flex: 1;
+}
+
+.orb-sub-id {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: rgba(226, 238, 252, 0.72);
+  max-width: 88%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ns-membrane-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
 }
 
 /* Orb Container + Independent Drag Translate + Floating Physics */

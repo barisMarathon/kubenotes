@@ -22,7 +22,6 @@ var orbPalettes = []string{
 }
 
 func paletteForNamespace(ns string) string {
-	// Pin a few common Kubernetes namespaces to instantly recognizable harmonious hues.
 	switch ns {
 	case "default":
 		return "orb-cyan"
@@ -51,23 +50,24 @@ func orbSizePx(base, step, count, maxPx int) int {
 	return sz
 }
 
-// buildMapView constructs the hierarchical Agar.io bubble map directly from the existing
-// read-only Kubernetes Inspector and NoteStore (zero backend changes required).
+// buildMapView constructs the beginner-friendly Agar.io Bubble Map (Namespaces -> Pods directly)
+// along with the Active Issues triage strip for IT Support.
+// Deployments remain tracked under the hood so pod notes and friendly names survive pod restarts.
 func (s *Server) buildMapView(
 	ctx context.Context,
 	selectedNS string,
-	expandedDeploy string,
-	expandAll bool,
+	showSystem bool,
+	simpleMode bool,
 	query string,
 ) (templates.MapStageData, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 
-	// Fetch namespaces (always full list so dropdown + cluster view are complete).
-	nsList, err := s.fetchResourcesWithStats(ctx, domain.KindNamespace, "", "")
-	if err != nil {
-		return templates.MapStageData{}, err
+	// If the user explicitly navigated to a system namespace, keep it visible.
+	if selectedNS != "" && domain.IsSystemNamespace(selectedNS) {
+		showSystem = true
 	}
-	depList, err := s.fetchResourcesWithStats(ctx, domain.KindDeployment, selectedNS, "")
+
+	nsList, err := s.fetchResourcesWithStats(ctx, domain.KindNamespace, "", "")
 	if err != nil {
 		return templates.MapStageData{}, err
 	}
@@ -75,112 +75,113 @@ func (s *Server) buildMapView(
 	if err != nil {
 		return templates.MapStageData{}, err
 	}
+	activeNotes, _ := s.notes.ListActiveIssues(ctx, selectedNS)
+	profiles, _ := s.notes.ListProfiles(ctx)
 
-	// Group deployments by namespace.
-	depsByNS := make(map[string][]domain.ResourceSummary)
-	for _, d := range depList {
-		depsByNS[d.Ref.Namespace] = append(depsByNS[d.Ref.Namespace], d)
-	}
-
-	// Group pods by owning Deployment key or standalone by namespace.
-	podsByDeployKey := make(map[string][]domain.ResourceSummary)
-	standaloneByNS := make(map[string][]domain.ResourceSummary)
+	// Group pods by namespace.
+	podsByNS := make(map[string][]domain.ResourceSummary)
 	for _, p := range podList {
-		if p.OwnerRef != nil && p.OwnerRef.Kind == domain.KindDeployment {
-			podsByDeployKey[p.OwnerRef.Key()] = append(podsByDeployKey[p.OwnerRef.Key()], p)
-		} else {
-			standaloneByNS[p.Ref.Namespace] = append(standaloneByNS[p.Ref.Namespace], p)
-		}
+		podsByNS[p.Ref.Namespace] = append(podsByNS[p.Ref.Namespace], p)
 	}
 
 	stage := templates.MapStageData{
-		SelectedNS:     selectedNS,
-		ExpandedDeploy: expandedDeploy,
-		ExpandAll:      expandAll,
-		SearchQuery:    strings.TrimSpace(query),
+		SelectedNS:  selectedNS,
+		ShowSystem:  showSystem,
+		SimpleMode:  simpleMode,
+		SearchQuery: strings.TrimSpace(query),
 	}
 
+	// Track visible namespaces for filtering Active Issues consistently.
+	visibleNS := make(map[string]bool)
+
 	for _, ns := range nsList {
+		isSys := domain.IsSystemNamespace(ns.Ref.Name)
+		if isSys {
+			stage.HiddenSystemCount++
+			if !showSystem {
+				continue
+			}
+		}
+		stage.DropdownNamespaces = append(stage.DropdownNamespaces, ns.Ref.Name)
+
 		if selectedNS != "" && ns.Ref.Name != selectedNS {
 			continue
 		}
+		visibleNS[ns.Ref.Name] = true
 
 		palette := paletteForNamespace(ns.Ref.Name)
 		node := templates.NamespaceNode{
-			Resource:                ns,
-			Palette:                 palette,
-			TotalNotes:              ns.NoteCount,
-			HighestSubtreeSeverity:  ns.HighestSeverity,
+			Resource:            ns,
+			Palette:             palette,
+			TotalNotes:          ns.NoteCount,
+			ActiveAlertSeverity: ns.ActiveAlertSeverity,
 		}
 
-		for _, dep := range depsByNS[ns.Ref.Name] {
-			depPods := podsByDeployKey[dep.Ref.Key()]
-			// Filter pods/deployments if search query is active.
-			if q != "" {
-				depMatch := matchesQuery(dep, q) || strings.Contains(strings.ToLower(ns.Ref.Name), q)
-				if !depMatch {
-					var matchedPods []domain.ResourceSummary
-					for _, p := range depPods {
-						if matchesQuery(p, q) {
-							matchedPods = append(matchedPods, p)
-						}
-					}
-					if len(matchedPods) == 0 {
-						continue
-					}
-					depPods = matchedPods
-				}
-			}
+		// Track deployment note counts already counted per namespace to avoid double-counting shared workload notes.
+		seenDeployNotes := make(map[string]bool)
+		nsDirectMatch := q == "" ||
+			strings.Contains(strings.ToLower(ns.Ref.Name), q) ||
+			strings.Contains(strings.ToLower(ns.DisplayName), q) ||
+			strings.Contains(strings.ToLower(ns.Description), q)
 
-			depNode := templates.DeploymentNode{
-				Resource: dep,
-				Pods:     depPods,
-				Palette:  palette,
-				SizePx:   orbSizePx(148, 12, len(depPods), 196),
-				Expanded: expandAll || (expandedDeploy != "" && expandedDeploy == dep.Ref.Name) || (q != "" && len(depPods) > 0),
-			}
-			node.Deployments = append(node.Deployments, depNode)
-			node.TotalPods += len(depPods)
-
-			// Count notes on the deployment (which already includes pod-linked workload notes)
-			// plus any unlinked direct pod notes.
-			node.TotalNotes += dep.NoteCount
-			if domain.SeverityRank(dep.HighestSeverity) > domain.SeverityRank(node.HighestSubtreeSeverity) {
-				node.HighestSubtreeSeverity = dep.HighestSeverity
-			}
-			for _, p := range depPods {
-				if domain.SeverityRank(p.HighestSeverity) > domain.SeverityRank(node.HighestSubtreeSeverity) {
-					node.HighestSubtreeSeverity = p.HighestSeverity
-				}
-			}
-		}
-
-		for _, sp := range standaloneByNS[ns.Ref.Name] {
-			if q != "" && !matchesQuery(sp, q) && !strings.Contains(strings.ToLower(ns.Ref.Name), q) {
+		for _, p := range podsByNS[ns.Ref.Name] {
+			if q != "" && !nsDirectMatch && !matchesQuery(p, q) {
 				continue
 			}
-			node.StandalonePods = append(node.StandalonePods, sp)
+			node.Pods = append(node.Pods, p)
 			node.TotalPods++
-			node.TotalNotes += sp.NoteCount
-			if domain.SeverityRank(sp.HighestSeverity) > domain.SeverityRank(node.HighestSubtreeSeverity) {
-				node.HighestSubtreeSeverity = sp.HighestSeverity
+			if p.StatusTone == "error" || p.StatusTone == "warn" {
+				node.UnhealthyPods++
+				if p.StatusTone == "error" {
+					node.ActiveAlertSeverity = domain.SeverityIncident
+				} else if domain.SeverityRank(domain.SeverityWarning) > domain.SeverityRank(node.ActiveAlertSeverity) {
+					node.ActiveAlertSeverity = domain.SeverityWarning
+				}
+			}
+
+			if p.OwnerRef != nil {
+				dKey := p.OwnerRef.Key()
+				if !seenDeployNotes[dKey] {
+					seenDeployNotes[dKey] = true
+					node.TotalNotes += p.WorkloadNoteCount
+					if domain.SeverityRank(p.WorkloadAlertSeverity) > domain.SeverityRank(node.ActiveAlertSeverity) {
+						node.ActiveAlertSeverity = p.WorkloadAlertSeverity
+					}
+				}
+			} else {
+				node.TotalNotes += p.NoteCount
+			}
+
+			if domain.SeverityRank(p.ActiveAlertSeverity) > domain.SeverityRank(node.ActiveAlertSeverity) {
+				node.ActiveAlertSeverity = p.ActiveAlertSeverity
 			}
 		}
 
-		// In Cluster view with search query, drop namespaces that don't match anything.
-		if q != "" && selectedNS == "" {
-			nsDirectMatch := strings.Contains(strings.ToLower(ns.Ref.Name), q)
-			if !nsDirectMatch && len(node.Deployments) == 0 && len(node.StandalonePods) == 0 {
-				continue
-			}
+		if q != "" && selectedNS == "" && !nsDirectMatch && len(node.Pods) == 0 {
+			continue
 		}
 
-		node.SizePx = orbSizePx(156, 8, len(node.Deployments)*2+node.TotalPods, 224)
+		// Sort pods inside a namespace: unhealthy/alerting pods first, then friendly name.
+		sort.Slice(node.Pods, func(i, j int) bool {
+			ai := podUrgencyRank(node.Pods[i])
+			aj := podUrgencyRank(node.Pods[j])
+			if ai != aj {
+				return ai > aj
+			}
+			return node.Pods[i].Ref.Name < node.Pods[j].Ref.Name
+		})
+
+		node.SizePx = orbSizePx(158, 9, node.TotalPods, 224)
 		stage.Namespaces = append(stage.Namespaces, node)
 	}
 
-	// Sort cluster view namespaces so richer/noted namespaces stand out cleanly, then alphabetically.
+	// Sort namespaces on Cluster Map: active issues first, then noted namespaces, then pod count, then name.
 	sort.Slice(stage.Namespaces, func(i, j int) bool {
+		si := domain.SeverityRank(stage.Namespaces[i].ActiveAlertSeverity)
+		sj := domain.SeverityRank(stage.Namespaces[j].ActiveAlertSeverity)
+		if si != sj {
+			return si > sj
+		}
 		if stage.Namespaces[i].TotalNotes != stage.Namespaces[j].TotalNotes {
 			return stage.Namespaces[i].TotalNotes > stage.Namespaces[j].TotalNotes
 		}
@@ -195,5 +196,148 @@ func (s *Server) buildMapView(
 		stage.FocusedNS = &nsCopy
 	}
 
+	// Build Active Issues strip (combines unresolved Incident/Warning notes + live unhealthy pods).
+	stage.ActiveIssues = buildActiveIssues(activeNotes, podList, profiles, visibleNS, showSystem, simpleMode)
+
 	return stage, nil
+}
+
+func podUrgencyRank(p domain.ResourceSummary) int {
+	rank := 0
+	if p.StatusTone == "error" {
+		rank += 40
+	} else if p.StatusTone == "warn" {
+		rank += 20
+	}
+	rank += domain.SeverityRank(p.ActiveAlertSeverity) * 5
+	rank += domain.SeverityRank(p.WorkloadAlertSeverity) * 4
+	return rank
+}
+
+func buildActiveIssues(
+	activeNotes []domain.Note,
+	pods []domain.ResourceSummary,
+	profiles map[string]domain.ResourceProfile,
+	visibleNS map[string]bool,
+	showSystem bool,
+	simpleMode bool,
+) []templates.ActiveIssue {
+	var issues []templates.ActiveIssue
+	seenKey := make(map[string]bool)
+
+	// 1. Open / Investigating Incident & Warning notes first (they carry human context & IT Support messages).
+	for _, n := range activeNotes {
+		ns := n.Namespace
+		if n.ResourceKind == domain.KindNamespace {
+			ns = n.ResourceName
+		}
+		if !showSystem && domain.IsSystemNamespace(ns) {
+			continue
+		}
+		if len(visibleNS) > 0 && !visibleNS[ns] {
+			continue
+		}
+
+		// Target drawer ref: if note is on a deleted pod with an owner deployment, open the deployment or active pod.
+		targetRef := n.Ref()
+		title := n.ResourceName
+		if n.ResourceKind == domain.KindPod && n.OwnerName != "" {
+			title = n.OwnerName
+		}
+		if prof, ok := profiles[targetRef.Key()]; ok && prof.DisplayName != "" {
+			title = prof.DisplayName
+		} else if n.OwnerRef() != nil {
+			if prof, ok := profiles[n.OwnerRef().Key()]; ok && prof.DisplayName != "" {
+				title = prof.DisplayName
+			}
+		}
+
+		// For Simple Mode, if a note is attached to a Deployment and a live pod exists, we can still open the Deployment drawer cleanly.
+		summary := strings.TrimSpace(n.SupportMessage)
+		if summary == "" {
+			summary = strings.TrimSpace(n.Body)
+		}
+		if len(summary) > 110 {
+			summary = summary[:107] + "…"
+		}
+
+		badge := strings.ToUpper(string(n.Severity))
+		if n.Status == domain.StatusInvestigating {
+			badge = "INVESTIGATING"
+		}
+
+		key := fmtIssueKey(targetRef, n.OwnerRef())
+		seenKey[key] = true
+
+		issues = append(issues, templates.ActiveIssue{
+			Ref:       targetRef,
+			Namespace: ns,
+			Title:     title,
+			Badge:     badge,
+			Tone:      issueToneFromSeverity(n.Severity),
+			Message:   summary,
+			Author:    n.Author,
+			FromNote:  true,
+		})
+	}
+
+	// 2. Live unhealthy pods in the cluster that don't yet have an open incident/warning note.
+	for _, p := range pods {
+		if p.StatusTone != "error" && p.StatusTone != "warn" {
+			continue
+		}
+		if !showSystem && domain.IsSystemNamespace(p.Ref.Namespace) {
+			continue
+		}
+		if len(visibleNS) > 0 && !visibleNS[p.Ref.Namespace] {
+			continue
+		}
+		key := fmtIssueKey(p.Ref, p.OwnerRef)
+		if seenKey[key] {
+			continue
+		}
+		seenKey[key] = true
+
+		title := p.DisplayName
+		if title == "" {
+			if p.OwnerRef != nil {
+				title = p.OwnerRef.Name
+			} else {
+				title = p.Ref.Name
+			}
+		}
+		statusLabel := p.Status
+		if simpleMode {
+			statusLabel = domain.PlainStatus(p.Status, p.StatusTone)
+		}
+		msg := "Live cluster health alert — no engineer note added yet."
+		if p.Restarts > 0 {
+			msg = "Restarting repeatedly — click to inspect or add a status note."
+		}
+
+		issues = append(issues, templates.ActiveIssue{
+			Ref:       p.Ref,
+			Namespace: p.Ref.Namespace,
+			Title:     title,
+			Badge:     strings.ToUpper(statusLabel),
+			Tone:      p.StatusTone,
+			Message:   msg,
+		})
+	}
+
+	return issues
+}
+
+func fmtIssueKey(ref domain.ResourceRef, owner *domain.ResourceRef) string {
+	if owner != nil {
+		return owner.Key()
+	}
+	return ref.Key()
+}
+
+func issueToneFromSeverity(sev domain.Severity) string {
+	if sev == domain.SeverityIncident {
+		return "error"
+	}
+	return "warn"
 }

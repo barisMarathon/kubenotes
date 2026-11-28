@@ -24,10 +24,15 @@ type NoteStore interface {
 	Get(ctx context.Context, id int64) (domain.Note, error)
 	Create(ctx context.Context, in domain.CreateNoteInput) (domain.Note, error)
 	Update(ctx context.Context, id int64, in domain.UpdateNoteInput) (domain.Note, error)
+	SetStatus(ctx context.Context, id int64, status domain.NoteStatus) (domain.Note, error)
 	TogglePin(ctx context.Context, id int64) (domain.Note, error)
 	Delete(ctx context.Context, id int64) error
 	StatsByKind(ctx context.Context, kind domain.ResourceKind, namespace string) (map[string]domain.NoteStats, error)
 	ListAll(ctx context.Context, filter domain.NoteFilter) ([]domain.Note, error)
+	ListActiveIssues(ctx context.Context, namespace string) ([]domain.Note, error)
 	CountAll(ctx context.Context) (int, error)
+	GetProfile(ctx context.Context, ref domain.ResourceRef) (domain.ResourceProfile, error)
+	UpsertProfile(ctx context.Context, p domain.ResourceProfile) (domain.ResourceProfile, error)
+	ListProfiles(ctx context.Context) (map[string]domain.ResourceProfile, error)
 	Close() error
 }

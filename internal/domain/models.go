@@ -172,23 +172,76 @@ func SeverityRank(s Severity) int {
 	}
 }
 
+// NoteStatus tracks the resolution lifecycle of an operational note/incident.
+type NoteStatus string
+
+const (
+	StatusOpen          NoteStatus = "open"
+	StatusInvestigating NoteStatus = "investigating"
+	StatusResolved      NoteStatus = "resolved"
+)
+
+// AllNoteStatuses returns lifecycle statuses in display order.
+func AllNoteStatuses() []NoteStatus {
+	return []NoteStatus{StatusOpen, StatusInvestigating, StatusResolved}
+}
+
+// ParseNoteStatus normalizes a note lifecycle status, defaulting to StatusOpen.
+func ParseNoteStatus(raw string) NoteStatus {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(StatusInvestigating):
+		return StatusInvestigating
+	case string(StatusResolved):
+		return StatusResolved
+	default:
+		return StatusOpen
+	}
+}
+
+// ResourceProfile stores team-defined plain-English metadata (friendly alias & purpose)
+// for any Kubernetes resource inside KubeNotes without mutating the cluster.
+type ResourceProfile struct {
+	ResourceKind ResourceKind `json:"resourceKind"`
+	Namespace    string       `json:"namespace"`
+	ResourceName string       `json:"resourceName"`
+	DisplayName  string       `json:"displayName"`
+	Description  string       `json:"description"`
+	UpdatedAt    time.Time    `json:"updatedAt"`
+}
+
+// Ref returns the canonical ResourceRef for this profile.
+func (p ResourceProfile) Ref() ResourceRef {
+	return ResourceRef{
+		Kind:      p.ResourceKind,
+		Namespace: p.Namespace,
+		Name:      p.ResourceName,
+	}
+}
+
 // Note represents a shared team note attached to a Kubernetes resource.
 // For ephemeral resources like Pods owned by a Deployment, OwnerKind and OwnerName
 // optionally link the note to the owning workload controller so it survives pod recreation.
 type Note struct {
-	ID           int64        `json:"id"`
-	ResourceKind ResourceKind `json:"resourceKind"`
-	Namespace    string       `json:"namespace"`
-	ResourceName string       `json:"resourceName"`
-	OwnerKind    ResourceKind `json:"ownerKind,omitempty"`
-	OwnerName    string       `json:"ownerName,omitempty"`
-	Author       string       `json:"author"`
-	Severity     Severity     `json:"severity"`
-	Pinned       bool         `json:"pinned"`
-	Tags         []string     `json:"tags"`
-	Body         string       `json:"body"`
-	CreatedAt    time.Time    `json:"createdAt"`
-	UpdatedAt    time.Time    `json:"updatedAt"`
+	ID             int64        `json:"id"`
+	ResourceKind   ResourceKind `json:"resourceKind"`
+	Namespace      string       `json:"namespace"`
+	ResourceName   string       `json:"resourceName"`
+	OwnerKind      ResourceKind `json:"ownerKind,omitempty"`
+	OwnerName      string       `json:"ownerName,omitempty"`
+	Author         string       `json:"author"`
+	Severity       Severity     `json:"severity"`
+	Status         NoteStatus   `json:"status"`
+	SupportMessage string       `json:"supportMessage,omitempty"`
+	Pinned         bool         `json:"pinned"`
+	Tags           []string     `json:"tags"`
+	Body           string       `json:"body"`
+	CreatedAt      time.Time    `json:"createdAt"`
+	UpdatedAt      time.Time    `json:"updatedAt"`
+}
+
+// IsActiveIssue returns true when this note represents an unresolved incident or warning.
+func (n Note) IsActiveIssue() bool {
+	return n.Status != StatusResolved && (n.Severity == SeverityIncident || n.Severity == SeverityWarning)
 }
 
 // Ref returns the canonical ResourceRef this note was written on.
@@ -212,30 +265,36 @@ func (n Note) OwnerRef() *ResourceRef {
 	}
 }
 
-// NoteStats summarizes notes attached to a resource for fast table rendering.
+// NoteStats summarizes notes attached to a resource for fast table and bubble rendering.
 type NoteStats struct {
-	Total           int      `json:"total"`
-	Pinned          int      `json:"pinned"`
-	HighestSeverity Severity `json:"highestSeverity,omitempty"`
+	Total               int      `json:"total"`
+	Pinned              int      `json:"pinned"`
+	ActiveIssues        int      `json:"activeIssues"`
+	HighestSeverity     Severity `json:"highestSeverity,omitempty"`
+	ActiveAlertSeverity Severity `json:"activeAlertSeverity,omitempty"`
 }
 
 // CreateNoteInput contains fields required to create a team note.
 type CreateNoteInput struct {
-	Ref      ResourceRef
-	OwnerRef *ResourceRef
-	Author   string
-	Severity Severity
-	Pinned   bool
-	Tags     []string
-	Body     string
+	Ref            ResourceRef
+	OwnerRef       *ResourceRef
+	Author         string
+	Severity       Severity
+	Status         NoteStatus
+	SupportMessage string
+	Pinned         bool
+	Tags           []string
+	Body           string
 }
 
 // UpdateNoteInput contains editable fields for an existing team note.
 type UpdateNoteInput struct {
-	Severity Severity
-	Pinned   *bool
-	Tags     []string
-	Body     string
+	Severity       Severity
+	Status         NoteStatus
+	SupportMessage string
+	Pinned         *bool
+	Tags           []string
+	Body           string
 }
 
 // NoteFilter filters the global team notes feed.
@@ -264,9 +323,14 @@ type ResourceSummary struct {
 	CreatedAt       time.Time         `json:"createdAt"`
 	NoteCount               int               `json:"noteCount"`
 	PinnedNoteCount         int               `json:"pinnedNoteCount"`
+	ActiveIssueCount        int               `json:"activeIssueCount,omitempty"`
 	HighestSeverity         Severity          `json:"highestSeverity,omitempty"`
+	ActiveAlertSeverity     Severity          `json:"activeAlertSeverity,omitempty"`
 	WorkloadNoteCount       int               `json:"workloadNoteCount,omitempty"`
 	WorkloadHighestSeverity Severity          `json:"workloadHighestSeverity,omitempty"`
+	WorkloadAlertSeverity   Severity          `json:"workloadAlertSeverity,omitempty"`
+	DisplayName             string            `json:"displayName,omitempty"`
+	Description             string            `json:"description,omitempty"`
 }
 
 // ResourceCondition mirrors standard Kubernetes status conditions (read-only).
@@ -349,5 +413,51 @@ func FormatAge(created time.Time, now time.Time) string {
 		return fmt.Sprintf("%dh", int(d.Hours()))
 	default:
 		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+// IsSystemNamespace reports whether a namespace is internal Kubernetes plumbing
+// that can be hidden by default in beginner / IT Support views.
+func IsSystemNamespace(ns string) bool {
+	switch strings.ToLower(strings.TrimSpace(ns)) {
+	case "kube-system", "kube-public", "kube-node-lease", "local-path-storage", "kubenotes", "ingress-nginx", "cert-manager":
+		return true
+	default:
+		return false
+	}
+}
+
+// PlainStatus translates Kubernetes jargon into beginner-friendly health labels for IT Support.
+func PlainStatus(status, tone string) string {
+	switch status {
+	case "Active", "Available", "Running":
+		if tone == "warn" {
+			return "Starting Up"
+		}
+		return "Healthy"
+	case "CrashLoopBackOff":
+		return "Crashing (Restarting)"
+	case "OOMKilled":
+		return "Out of Memory"
+	case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError":
+		return "Failed to Start"
+	case "Pending", "ContainerCreating", "PodInitializing", "Progressing":
+		return "Starting Up"
+	case "Terminating":
+		return "Shutting Down"
+	case "Degraded", "Failed", "Error":
+		return "Down / Issue"
+	case "Succeeded", "Completed":
+		return "Completed"
+	case "Scaled to 0":
+		return "Turned Off"
+	default:
+		if tone == "error" {
+			return "Issue Detected"
+		}
+		if tone == "warn" {
+			return "Warning"
+		}
+		return status
 	}
 }
