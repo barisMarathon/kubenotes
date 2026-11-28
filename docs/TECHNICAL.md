@@ -37,6 +37,7 @@ internal/
     templates/          Templ components (Bubble Map, Public Demo, FreeLens Table UI, Drawers, Auth)
     static/             Embedded CSS, map physics JS, vendored HTMX, PWA manifest, service worker & icons
 deploy/
+  install.yaml          Single-file read-only install manifest (uses published GHCR multi-arch image)
   k8s/                  Local Kustomize manifests (kind development only)
   kind/                 Local kind cluster configuration
   demo/                 Sample workloads for local testing
@@ -140,5 +141,5 @@ Production runs on the **devops-marathon** k3s cluster via **Argo CD** at [**htt
 - **Local-Only Manifests**: The `deploy/k8s` and `deploy/kind` directories in this repository are strictly for local `kind` development.
 - **CI/CD Pipeline (`.github/workflows/ci.yml`)**:
   1. **`check`** — Runs `templ generate` (verifying zero drift), `go vet ./...`, and `go test -count=1 ./...` inside `golang:1.24-alpine`.
-  2. **`build`** — Builds `linux/amd64` with Docker Buildx; pushes `ghcr.io/barismarathon/kubernotes:sha-<7>` and `:latest` on pushes to `main`.
+  2. **`build`** — Builds multi-arch (`linux/amd64`, `linux/arm64`) with Docker Buildx + QEMU; pushes `ghcr.io/barismarathon/kubenotes:sha-<7>` and `:latest` on pushes to `main` (plus `:vX.Y.Z` on version tags).
   3. **`deploy`** — On pushes to `main`, checks out `barisMarathon/devops-marathon-gitops` via `GITOPS_DEPLOY_KEY`, bumps `newTag:` in `manifests/kubenotes/kustomization.yaml`, and pushes so Argo CD rolls out automatically.
