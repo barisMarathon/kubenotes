@@ -174,10 +174,8 @@ templ ResourceTable(data ResourcePageData) {
 							}
 							<td class="mono">{ domain.FormatAge(item.CreatedAt, data.Now) }</td>
 							<td>
-								<span class={ notePillClass(item.HighestSeverity, item.NoteCount) }>
-									if item.NoteCount == 0 {
-										+ Note
-									} else {
+								if item.NoteCount > 0 {
+									<span class={ notePillClass(item.HighestSeverity, item.NoteCount) }>
 										if item.PinnedNoteCount > 0 {
 											<span>★</span>
 										}
@@ -187,8 +185,18 @@ templ ResourceTable(data ResourcePageData) {
 										} else {
 											<span>notes</span>
 										}
-									}
-								</span>
+									</span>
+								} else if item.WorkloadNoteCount > 0 {
+									<span
+										class={ notePillClass(item.WorkloadHighestSeverity, item.WorkloadNoteCount) + " note-pill-workload" }
+										title="Notes carried over from parent Deployment and previous pods"
+									>
+										<span>↳ { fmt.Sprintf("%d", item.WorkloadNoteCount) }</span>
+										<span>deploy</span>
+									</span>
+								} else {
+									<span class="note-pill note-pill-empty">+ Note</span>
+								}
 							</td>
 						</tr>
 					}

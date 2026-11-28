@@ -173,11 +173,15 @@ func SeverityRank(s Severity) int {
 }
 
 // Note represents a shared team note attached to a Kubernetes resource.
+// For ephemeral resources like Pods owned by a Deployment, OwnerKind and OwnerName
+// optionally link the note to the owning workload controller so it survives pod recreation.
 type Note struct {
 	ID           int64        `json:"id"`
 	ResourceKind ResourceKind `json:"resourceKind"`
 	Namespace    string       `json:"namespace"`
 	ResourceName string       `json:"resourceName"`
+	OwnerKind    ResourceKind `json:"ownerKind,omitempty"`
+	OwnerName    string       `json:"ownerName,omitempty"`
 	Author       string       `json:"author"`
 	Severity     Severity     `json:"severity"`
 	Pinned       bool         `json:"pinned"`
@@ -187,12 +191,24 @@ type Note struct {
 	UpdatedAt    time.Time    `json:"updatedAt"`
 }
 
-// Ref returns the canonical ResourceRef this note belongs to.
+// Ref returns the canonical ResourceRef this note was written on.
 func (n Note) Ref() ResourceRef {
 	return ResourceRef{
 		Kind:      n.ResourceKind,
 		Namespace: n.Namespace,
 		Name:      n.ResourceName,
+	}
+}
+
+// OwnerRef returns the owning workload controller reference if this note is linked to one.
+func (n Note) OwnerRef() *ResourceRef {
+	if n.OwnerKind == "" || n.OwnerName == "" {
+		return nil
+	}
+	return &ResourceRef{
+		Kind:      n.OwnerKind,
+		Namespace: n.Namespace,
+		Name:      n.OwnerName,
 	}
 }
 
@@ -206,6 +222,7 @@ type NoteStats struct {
 // CreateNoteInput contains fields required to create a team note.
 type CreateNoteInput struct {
 	Ref      ResourceRef
+	OwnerRef *ResourceRef
 	Author   string
 	Severity Severity
 	Pinned   bool
@@ -245,9 +262,11 @@ type ResourceSummary struct {
 	Labels          map[string]string `json:"labels,omitempty"`
 	Annotations     map[string]string `json:"annotations,omitempty"`
 	CreatedAt       time.Time         `json:"createdAt"`
-	NoteCount       int               `json:"noteCount"`
-	PinnedNoteCount int               `json:"pinnedNoteCount"`
-	HighestSeverity Severity          `json:"highestSeverity,omitempty"`
+	NoteCount               int               `json:"noteCount"`
+	PinnedNoteCount         int               `json:"pinnedNoteCount"`
+	HighestSeverity         Severity          `json:"highestSeverity,omitempty"`
+	WorkloadNoteCount       int               `json:"workloadNoteCount,omitempty"`
+	WorkloadHighestSeverity Severity          `json:"workloadHighestSeverity,omitempty"`
 }
 
 // ResourceCondition mirrors standard Kubernetes status conditions (read-only).

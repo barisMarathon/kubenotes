@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ type DrawerData struct {
 	Detail         domain.ResourceDetail
 	KindSpec       domain.KindSpec
 	Notes          []domain.Note
-	InheritedNotes []domain.Note // Parent Deployment notes shown on Pods
+	InheritedNotes []domain.Note // Parent Deployment + previous pod notes shown on Pods
 	DefaultAuthor  string
 	Now            time.Time
 	FormError      string
@@ -56,15 +57,15 @@ templ ResourceDrawer(data DrawerData) {
 		<div class="drawer-body">
 			<!-- Team Notes Section (Primary Focus) -->
 			<section class="drawer-section" id="notes-section">
-				@NotesSection(data.Detail.Summary.Ref, data.Notes, data.DefaultAuthor, data.FormError)
+				@NotesSection(data.Detail.Summary.Ref, data.Detail.Summary.OwnerRef, data.Notes, data.DefaultAuthor, data.FormError)
 			</section>
 
-			<!-- Inherited Parent Deployment Notes when viewing a Pod -->
+			<!-- Carried-over Parent Deployment & Previous Pod Notes when viewing a Pod -->
 			if data.Detail.Summary.OwnerRef != nil {
 				<section class="inherited-banner">
 					<div class="drawer-section-header">
 						<h3 class="drawer-section-title">
-							Parent Deployment · { data.Detail.Summary.OwnerRef.Name }
+							Workload History · deploy/{ data.Detail.Summary.OwnerRef.Name } ({ fmt.Sprintf("%d", len(data.InheritedNotes)) })
 						</h3>
 						<button
 							type="button"
@@ -78,20 +79,38 @@ templ ResourceDrawer(data DrawerData) {
 					</div>
 					if len(data.InheritedNotes) == 0 {
 						<div style="font-size: 12px; color: var(--text-muted);">
-							No notes on parent deployment yet. Notes added on the deployment persist across pod restarts.
+							No carried-over notes yet. Notes linked to this Deployment automatically follow newly recreated pods.
 						</div>
 					} else {
 						<div class="notes-stack">
 							for _, n := range data.InheritedNotes {
-								<div class="note-card">
+								<div class={ noteCardClass(n) }>
 									<div class="note-card-header">
 										<div class="note-meta">
-											<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+											<span class="author-avatar">{ authorInitials(n.Author) }</span>
 											<span class="note-author">{ n.Author }</span>
-											<span class="note-time">{ formatTimestamp(n.UpdatedAt) }</span>
+											<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+											if n.Pinned {
+												<span class="pin-tag">★ Pinned</span>
+											}
+											if n.ResourceKind == domain.KindPod {
+												<span class="origin-chip" title="Taken on an earlier or sibling pod of this Deployment">
+													from pod/{ n.ResourceName }
+												</span>
+											} else {
+												<span class="origin-chip">on deployment</span>
+											}
 										</div>
+										<span class="note-time">{ formatTimestamp(n.UpdatedAt) }</span>
 									</div>
 									<div class="note-body">{ n.Body }</div>
+									if len(n.Tags) > 0 {
+										<div class="note-tags">
+											for _, tag := range n.Tags {
+												<span class="tag-chip">#{ tag }</span>
+											}
+										</div>
+									}
 								</div>
 							}
 						</div>
@@ -187,10 +206,14 @@ templ ResourceDrawer(data DrawerData) {
 	</aside>
 }
 
-templ NotesSection(ref domain.ResourceRef, notes []domain.Note, defaultAuthor string, formError string) {
+templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes []domain.Note, defaultAuthor string, formError string) {
 	<div class="drawer-section-header">
 		<h3 class="drawer-section-title">
-			Shared Team Notes ({ fmt.Sprintf("%d", len(notes)) })
+			if ref.Kind == domain.KindDeployment {
+				Deployment &amp; Pod Notes ({ fmt.Sprintf("%d", len(notes)) })
+			} else {
+				Shared Team Notes ({ fmt.Sprintf("%d", len(notes)) })
+			}
 		</h3>
 		<span style="font-size: 11px; color: var(--text-muted);">Visible to everyone on this cluster</span>
 	</div>
@@ -208,6 +231,10 @@ templ NotesSection(ref domain.ResourceRef, notes []domain.Note, defaultAuthor st
 		<input type="hidden" name="kind" value={ string(ref.Kind) }/>
 		<input type="hidden" name="namespace" value={ ref.Namespace }/>
 		<input type="hidden" name="name" value={ ref.Name }/>
+		if ownerRef != nil {
+			<input type="hidden" name="owner_kind" value={ string(ownerRef.Kind) }/>
+			<input type="hidden" name="owner_name" value={ ownerRef.Name }/>
+		}
 
 		<div class="note-form-row">
 			<select name="severity" class="control-select" aria-label="Note severity">
@@ -240,6 +267,15 @@ templ NotesSection(ref domain.ResourceRef, notes []domain.Note, defaultAuthor st
 			required
 		></textarea>
 
+		if ownerRef != nil {
+			<label class="owner-link-toggle">
+				<input type="checkbox" name="link_owner" value="true" checked/>
+				<span>
+					Also track on parent Deployment <strong class="mono">{ ownerRef.Name }</strong> (survives pod deletion &amp; recreation)
+				</span>
+			</label>
+		}
+
 		<div class="note-form-footer">
 			<label class="checkbox-label">
 				<input type="checkbox" name="pinned" value="true"/>
@@ -256,13 +292,13 @@ templ NotesSection(ref domain.ResourceRef, notes []domain.Note, defaultAuthor st
 	} else {
 		<div class="notes-stack">
 			for _, n := range notes {
-				@NoteCard(n)
+				@NoteCard(n, ref)
 			}
 		</div>
 	}
 }
 
-templ NoteCard(n domain.Note) {
+templ NoteCard(n domain.Note, viewRef domain.ResourceRef) {
 	<article
 		id={ fmt.Sprintf("note-card-%d", n.ID) }
 		class={ noteCardClass(n) }
@@ -275,13 +311,23 @@ templ NoteCard(n domain.Note) {
 				if n.Pinned {
 					<span class="pin-tag">★ Pinned</span>
 				}
+				if viewRef.Kind == domain.KindDeployment && n.ResourceKind == domain.KindPod {
+					<span class="origin-chip" title="Origin pod where this note was created (tracked on Deployment)">
+						from pod/{ n.ResourceName }
+					</span>
+				}
+				if viewRef.Kind == domain.KindPod && n.OwnerName != "" {
+					<span class="origin-chip" title="Tracked on parent Deployment so it survives pod recreation">
+						↳ tracked on deploy/{ n.OwnerName }
+					</span>
+				}
 				<span class="note-time" title={ formatTimestamp(n.UpdatedAt) }>{ formatTimestamp(n.UpdatedAt) }</span>
 			</div>
 			<div class="note-actions">
 				<button
 					type="button"
 					class="btn btn-ghost"
-					hx-post={ fmt.Sprintf("/ui/notes/%d/pin", n.ID) }
+					hx-post={ noteActionURL(n.ID, "pin", viewRef) }
 					hx-target="#notes-section"
 					hx-swap="innerHTML"
 					title="Toggle pin"
@@ -295,7 +341,7 @@ templ NoteCard(n domain.Note) {
 				<button
 					type="button"
 					class="btn btn-ghost"
-					hx-get={ fmt.Sprintf("/ui/notes/%d/edit", n.ID) }
+					hx-get={ noteActionURL(n.ID, "edit", viewRef) }
 					hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
 					hx-swap="outerHTML"
 				>
@@ -304,7 +350,7 @@ templ NoteCard(n domain.Note) {
 				<button
 					type="button"
 					class="btn btn-ghost btn-danger"
-					hx-delete={ fmt.Sprintf("/ui/notes/%d", n.ID) }
+					hx-delete={ noteActionURL(n.ID, "", viewRef) }
 					hx-target="#notes-section"
 					hx-swap="innerHTML"
 					hx-confirm="Delete this team note?"
@@ -324,11 +370,11 @@ templ NoteCard(n domain.Note) {
 	</article>
 }
 
-templ NoteEditForm(n domain.Note) {
+templ NoteEditForm(n domain.Note, viewRef domain.ResourceRef) {
 	<form
 		id={ fmt.Sprintf("note-card-%d", n.ID) }
 		class="note-form"
-		hx-put={ fmt.Sprintf("/ui/notes/%d", n.ID) }
+		hx-put={ noteActionURL(n.ID, "", viewRef) }
 		hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
 		hx-swap="outerHTML"
 	>
@@ -357,7 +403,7 @@ templ NoteEditForm(n domain.Note) {
 				<button
 					type="button"
 					class="btn"
-					hx-get={ fmt.Sprintf("/ui/notes/%d/card", n.ID) }
+					hx-get={ noteActionURL(n.ID, "card", viewRef) }
 					hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
 					hx-swap="outerHTML"
 				>
@@ -367,6 +413,23 @@ templ NoteEditForm(n domain.Note) {
 			</div>
 		</div>
 	</form>
+}
+
+func noteActionURL(id int64, suffix string, viewRef domain.ResourceRef) string {
+	base := fmt.Sprintf("/ui/notes/%d", id)
+	if suffix != "" {
+		base += "/" + suffix
+	}
+	if viewRef.Kind == "" || viewRef.Name == "" {
+		return base
+	}
+	q := url.Values{}
+	q.Set("view_kind", string(viewRef.Kind))
+	if viewRef.Namespace != "" {
+		q.Set("view_ns", viewRef.Namespace)
+	}
+	q.Set("view_name", viewRef.Name)
+	return base + "?" + q.Encode()
 }
 
 func noteCardClass(n domain.Note) string {

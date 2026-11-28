@@ -98,6 +98,19 @@ templ NotesFeedList(notes []domain.Note) {
 								}
 								<span>{ n.ResourceName }</span>
 							</button>
+							if n.OwnerRef() != nil {
+								<button
+									type="button"
+									class="origin-chip"
+									style="cursor: pointer;"
+									hx-get={ drawerURL(*n.OwnerRef()) }
+									hx-target="#inspector-drawer"
+									hx-swap="innerHTML"
+									title="Tracked on parent Deployment (survives pod recreation)"
+								>
+									↳ deploy/{ n.OwnerName }
+								</button>
+							}
 							<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
 							if n.Pinned {
 								<span class="pin-tag">★ Pinned</span>

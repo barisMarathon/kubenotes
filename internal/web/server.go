@@ -249,16 +249,34 @@ func (s *Server) handleResourceDrawer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	notes, err := s.notes.ListByResource(ctx, ref)
+	var (
+		notes     []domain.Note
+		inherited []domain.Note
+	)
+
+	if ref.Kind == domain.KindDeployment {
+		// Deployment drawer shows unified direct Deployment notes + pod-originated notes linked to it.
+		notes, err = s.notes.ListWorkloadNotes(ctx, ref)
+	} else {
+		notes, err = s.notes.ListByResource(ctx, ref)
+	}
 	if err != nil {
 		s.logger.Error("list resource notes failed", "ref", ref.Key(), "err", err)
 		http.Error(w, "Failed to load resource notes", http.StatusInternalServerError)
 		return
 	}
 
-	var inherited []domain.Note
 	if detail.Summary.OwnerRef != nil {
-		inherited, _ = s.notes.ListByResource(ctx, *detail.Summary.OwnerRef)
+		// On a Pod, show all notes belonging to the parent Deployment AND previous/sibling pods
+		// (excluding notes already shown in this exact pod's direct notes section above).
+		if workloadNotes, wErr := s.notes.ListWorkloadNotes(ctx, *detail.Summary.OwnerRef); wErr == nil {
+			for _, wn := range workloadNotes {
+				if wn.ResourceKind == ref.Kind && wn.Namespace == ref.Namespace && wn.ResourceName == ref.Name {
+					continue
+				}
+				inherited = append(inherited, wn)
+			}
+		}
 	}
 
 	data := templates.DrawerData{
@@ -287,6 +305,24 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var formOwnerRef *domain.ResourceRef
+	if oKind := strings.TrimSpace(r.FormValue("owner_kind")); oKind != "" {
+		if oName := strings.TrimSpace(r.FormValue("owner_name")); oName != "" {
+			if normOwner, oErr := (domain.ResourceRef{
+				Kind:      domain.ResourceKind(oKind),
+				Namespace: ref.Namespace,
+				Name:      oName,
+			}).Normalize(); oErr == nil {
+				formOwnerRef = &normOwner
+			}
+		}
+	}
+
+	var linkedOwner *domain.ResourceRef
+	if formOwnerRef != nil && (r.FormValue("link_owner") == "true" || r.FormValue("link_owner") == "on") {
+		linkedOwner = formOwnerRef
+	}
+
 	author := strings.TrimSpace(r.FormValue("author"))
 	if author == "" {
 		author = readAuthorCookie(r)
@@ -298,6 +334,7 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 
 	_, createErr := s.notes.Create(r.Context(), domain.CreateNoteInput{
 		Ref:      ref,
+		OwnerRef: linkedOwner,
 		Author:   author,
 		Severity: domain.ParseSeverity(r.FormValue("severity")),
 		Pinned:   r.FormValue("pinned") == "true" || r.FormValue("pinned") == "on",
@@ -305,14 +342,14 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 		Body:     r.FormValue("body"),
 	})
 
-	notes, _ := s.notes.ListByResource(r.Context(), ref)
+	notes := s.listNotesForView(r.Context(), ref)
 	formErr := ""
 	if createErr != nil {
 		formErr = createErr.Error()
 	} else {
 		w.Header().Set("HX-Trigger", "notesChanged")
 	}
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, notes, author, formErr))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, formOwnerRef, notes, author, formErr))
 }
 
 func (s *Server) handleEditNoteFormUI(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +367,7 @@ func (s *Server) handleEditNoteFormUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load note", http.StatusInternalServerError)
 		return
 	}
-	renderTempl(w, r, http.StatusOK, templates.NoteEditForm(note))
+	renderTempl(w, r, http.StatusOK, templates.NoteEditForm(note, viewRefFromQuery(r, note.Ref())))
 }
 
 func (s *Server) handleNoteCardUI(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +385,7 @@ func (s *Server) handleNoteCardUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load note", http.StatusInternalServerError)
 		return
 	}
-	renderTempl(w, r, http.StatusOK, templates.NoteCard(note))
+	renderTempl(w, r, http.StatusOK, templates.NoteCard(note, viewRefFromQuery(r, note.Ref())))
 }
 
 func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
@@ -377,7 +414,7 @@ func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated))
+	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated, viewRefFromQuery(r, updated.Ref())))
 }
 
 func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
@@ -395,10 +432,11 @@ func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to toggle pin", http.StatusInternalServerError)
 		return
 	}
-	ref := note.Ref()
-	notes, _ := s.notes.ListByResource(r.Context(), ref)
+	viewRef := viewRefFromQuery(r, note.Ref())
+	notes := s.listNotesForView(r.Context(), viewRef)
+	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, notes, readAuthorCookie(r), ""))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, readAuthorCookie(r), ""))
 }
 
 func (s *Server) handleDeleteNoteUI(w http.ResponseWriter, r *http.Request) {
@@ -420,10 +458,11 @@ func (s *Server) handleDeleteNoteUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to delete note", http.StatusInternalServerError)
 		return
 	}
-	ref := existing.Ref()
-	notes, _ := s.notes.ListByResource(r.Context(), ref)
+	viewRef := viewRefFromQuery(r, existing.Ref())
+	notes := s.listNotesForView(r.Context(), viewRef)
+	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, notes, readAuthorCookie(r), ""))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, readAuthorCookie(r), ""))
 }
 
 func (s *Server) handleSetAuthorCookie(w http.ResponseWriter, r *http.Request) {
@@ -493,14 +532,31 @@ func (s *Server) handleAPIGetResource(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	notes, err := s.notes.ListByResource(ctx, ref)
+	var notes []domain.Note
+	if ref.Kind == domain.KindDeployment {
+		notes, err = s.notes.ListWorkloadNotes(ctx, ref)
+	} else {
+		notes, err = s.notes.ListByResource(ctx, ref)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	var inherited []domain.Note
+	if detail.Summary.OwnerRef != nil {
+		if workloadNotes, wErr := s.notes.ListWorkloadNotes(ctx, *detail.Summary.OwnerRef); wErr == nil {
+			for _, wn := range workloadNotes {
+				if wn.ResourceKind == ref.Kind && wn.Namespace == ref.Namespace && wn.ResourceName == ref.Name {
+					continue
+				}
+				inherited = append(inherited, wn)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resource": detail,
-		"notes":    notes,
+		"resource":       detail,
+		"notes":          notes,
+		"inheritedNotes": inherited,
 	})
 }
 
@@ -520,7 +576,12 @@ func (s *Server) handleAPIListNotes(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		notes, err := s.notes.ListByResource(ctx, ref)
+		var notes []domain.Note
+		if ref.Kind == domain.KindDeployment {
+			notes, err = s.notes.ListWorkloadNotes(ctx, ref)
+		} else {
+			notes, err = s.notes.ListByResource(ctx, ref)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -542,6 +603,8 @@ type apiCreateNotePayload struct {
 	ResourceKind string   `json:"resourceKind"`
 	Namespace    string   `json:"namespace"`
 	ResourceName string   `json:"resourceName"`
+	OwnerKind    string   `json:"ownerKind,omitempty"`
+	OwnerName    string   `json:"ownerName,omitempty"`
 	Author       string   `json:"author"`
 	Severity     string   `json:"severity"`
 	Pinned       bool     `json:"pinned"`
@@ -555,12 +618,21 @@ func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
 		return
 	}
+	var ownerRef *domain.ResourceRef
+	if strings.TrimSpace(p.OwnerKind) != "" && strings.TrimSpace(p.OwnerName) != "" {
+		ownerRef = &domain.ResourceRef{
+			Kind:      domain.ResourceKind(p.OwnerKind),
+			Namespace: p.Namespace,
+			Name:      p.OwnerName,
+		}
+	}
 	note, err := s.notes.Create(r.Context(), domain.CreateNoteInput{
 		Ref: domain.ResourceRef{
 			Kind:      domain.ResourceKind(p.ResourceKind),
 			Namespace: p.Namespace,
 			Name:      p.ResourceName,
 		},
+		OwnerRef: ownerRef,
 		Author:   p.Author,
 		Severity: domain.ParseSeverity(p.Severity),
 		Pinned:   p.Pinned,
@@ -665,6 +737,14 @@ func (s *Server) fetchResourcesWithStats(ctx context.Context, kind domain.Resour
 		stats = map[string]domain.NoteStats{}
 	}
 
+	// For Pods, also fetch Deployment workload note stats so recreated pods immediately show carried-over notes.
+	var deployStats map[string]domain.NoteStats
+	if kind == domain.KindPod {
+		if ds, dsErr := s.notes.StatsByKind(ctx, domain.KindDeployment, namespace); dsErr == nil {
+			deployStats = ds
+		}
+	}
+
 	q := strings.ToLower(strings.TrimSpace(query))
 	filtered := make([]domain.ResourceSummary, 0, len(items))
 	for _, it := range items {
@@ -673,12 +753,55 @@ func (s *Server) fetchResourcesWithStats(ctx context.Context, kind domain.Resour
 			it.PinnedNoteCount = st.Pinned
 			it.HighestSeverity = st.HighestSeverity
 		}
+		if it.OwnerRef != nil && deployStats != nil {
+			if dst, ok := deployStats[it.OwnerRef.Key()]; ok {
+				it.WorkloadNoteCount = dst.Total
+				it.WorkloadHighestSeverity = dst.HighestSeverity
+			}
+		}
 		if q != "" && !matchesQuery(it, q) {
 			continue
 		}
 		filtered = append(filtered, it)
 	}
 	return filtered, nil
+}
+
+func (s *Server) listNotesForView(ctx context.Context, viewRef domain.ResourceRef) []domain.Note {
+	if viewRef.Kind == domain.KindDeployment {
+		notes, _ := s.notes.ListWorkloadNotes(ctx, viewRef)
+		return notes
+	}
+	notes, _ := s.notes.ListByResource(ctx, viewRef)
+	return notes
+}
+
+func (s *Server) resolveOwnerForForm(ctx context.Context, viewRef domain.ResourceRef) *domain.ResourceRef {
+	if viewRef.Kind != domain.KindPod {
+		return nil
+	}
+	detail, err := s.inspector.GetResource(ctx, viewRef)
+	if err != nil {
+		return nil
+	}
+	return detail.Summary.OwnerRef
+}
+
+func viewRefFromQuery(r *http.Request, fallback domain.ResourceRef) domain.ResourceRef {
+	vk := strings.TrimSpace(r.URL.Query().Get("view_kind"))
+	vn := strings.TrimSpace(r.URL.Query().Get("view_name"))
+	if vk == "" || vn == "" {
+		return fallback
+	}
+	norm, err := (domain.ResourceRef{
+		Kind:      domain.ResourceKind(vk),
+		Namespace: strings.TrimSpace(r.URL.Query().Get("view_ns")),
+		Name:      vn,
+	}).Normalize()
+	if err != nil {
+		return fallback
+	}
+	return norm
 }
 
 func matchesQuery(it domain.ResourceSummary, q string) bool {

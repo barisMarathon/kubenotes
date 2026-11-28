@@ -107,3 +107,73 @@ func TestSQLiteNoteStoreCRUDAndStats(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+func TestSQLiteOwnerLinkedPodNotes(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	deployRef := domain.ResourceRef{
+		Kind:      domain.KindDeployment,
+		Namespace: "payments",
+		Name:      "checkout-api",
+	}
+	oldPodRef := domain.ResourceRef{
+		Kind:      domain.KindPod,
+		Namespace: "payments",
+		Name:      "checkout-api-7df9c6-old11",
+	}
+
+	// Create a direct Deployment note.
+	_, err = s.Create(ctx, domain.CreateNoteInput{
+		Ref:      deployRef,
+		Author:   "alice",
+		Severity: domain.SeverityRunbook,
+		Body:     "Standard rollout runbook.",
+	})
+	if err != nil {
+		t.Fatalf("Create direct deploy note: %v", err)
+	}
+
+	// Create a Pod note linked to its parent Deployment so it survives pod deletion.
+	podNote, err := s.Create(ctx, domain.CreateNoteInput{
+		Ref:      oldPodRef,
+		OwnerRef: &deployRef,
+		Author:   "baris",
+		Severity: domain.SeverityIncident,
+		Pinned:   true,
+		Tags:     []string{"oom"},
+		Body:     "OOMKilled during 02:00 UTC sync job.",
+	})
+	if err != nil {
+		t.Fatalf("Create pod note: %v", err)
+	}
+	if podNote.OwnerKind != domain.KindDeployment || podNote.OwnerName != "checkout-api" {
+		t.Fatalf("expected owner lineage on pod note, got %+v", podNote)
+	}
+
+	// StatsByKind for Deployments must aggregate BOTH direct and pod-linked notes!
+	depStats, err := s.StatsByKind(ctx, domain.KindDeployment, "payments")
+	if err != nil {
+		t.Fatalf("StatsByKind deployments: %v", err)
+	}
+	st := depStats[deployRef.Key()]
+	if st.Total != 2 || st.Pinned != 1 || st.HighestSeverity != domain.SeverityIncident {
+		t.Fatalf("expected deployment stats to include pod-linked incident note, got %+v", st)
+	}
+
+	// ListByOwner returns only child-pod linked notes.
+	byOwner, err := s.ListByOwner(ctx, deployRef)
+	if err != nil || len(byOwner) != 1 || byOwner[0].ResourceName != oldPodRef.Name {
+		t.Fatalf("ListByOwner unexpected result: len=%d err=%v notes=%+v", len(byOwner), err, byOwner)
+	}
+
+	// ListWorkloadNotes returns BOTH direct deployment notes and pod-linked notes (pinned first).
+	workloadNotes, err := s.ListWorkloadNotes(ctx, deployRef)
+	if err != nil || len(workloadNotes) != 2 || workloadNotes[0].ID != podNote.ID {
+		t.Fatalf("ListWorkloadNotes unexpected result: len=%d err=%v notes=%+v", len(workloadNotes), err, workloadNotes)
+	}
+}

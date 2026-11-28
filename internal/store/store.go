@@ -19,6 +19,8 @@ var (
 // or another shared database without changing HTTP or UI layers.
 type NoteStore interface {
 	ListByResource(ctx context.Context, ref domain.ResourceRef) ([]domain.Note, error)
+	ListByOwner(ctx context.Context, owner domain.ResourceRef) ([]domain.Note, error)
+	ListWorkloadNotes(ctx context.Context, owner domain.ResourceRef) ([]domain.Note, error)
 	Get(ctx context.Context, id int64) (domain.Note, error)
 	Create(ctx context.Context, in domain.CreateNoteInput) (domain.Note, error)
 	Update(ctx context.Context, id int64, in domain.UpdateNoteInput) (domain.Note, error)

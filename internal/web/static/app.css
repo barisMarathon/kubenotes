@@ -548,6 +548,39 @@ a:hover {
 .note-pill-warning { background: var(--warn-soft); color: var(--warn); border: 1px solid rgba(245, 166, 35, 0.35); }
 .note-pill-incident { background: var(--error-soft); color: var(--error); border: 1px solid rgba(239, 91, 91, 0.4); }
 
+.note-pill-workload {
+  opacity: 0.9;
+  border-style: dashed;
+}
+
+.origin-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.owner-link-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(61, 144, 206, 0.1);
+  border: 1px solid rgba(61, 144, 206, 0.3);
+  font-size: 12px;
+  color: #cfe9ff;
+  cursor: pointer;
+}
+
+.owner-link-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .empty-state {
   padding: 42px 20px;
   text-align: center;
