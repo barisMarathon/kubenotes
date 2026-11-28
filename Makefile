@@ -52,7 +52,7 @@ test: generate
 	$(DOCKER_RUN_TOOLS) sh -c "go vet ./... && go test -v -count=1 ./..."
 
 build-image:
-	docker build -t $(IMAGE_NAME):$(IMAGE_TAG) .
+	docker build --provenance=false -t $(IMAGE_NAME):$(IMAGE_TAG) .
 
 kind-up:
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --name $(KIND_CLUSTER) --config deploy/kind/cluster.yaml
