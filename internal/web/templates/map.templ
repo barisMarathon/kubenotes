@@ -57,6 +57,7 @@ templ MapPage(data MapPageData) {
 			<link rel="stylesheet" href="/static/app.css"/>
 			<link rel="stylesheet" href="/static/map.css"/>
 			<script src="/static/htmx.min.js"></script>
+			<script src="/static/map.js" defer></script>
 		</head>
 		<body class="map-body">
 			<div class="map-shell">
@@ -154,22 +155,33 @@ templ MapPage(data MapPageData) {
 					</div>
 				</header>
 
-				<!-- Agar.io Interactive Grid Canvas -->
+				<!-- Infinite Pannable & Zoomable Agar.io Canvas -->
 				<main class="map-canvas">
 					if data.Shell.ErrorMessage != "" {
-						<div class="alert-banner" style="max-width: 720px; margin: 16px auto 0;">{ data.Shell.ErrorMessage }</div>
+						<div class="alert-banner map-error-banner">{ data.Shell.ErrorMessage }</div>
 					}
 					<div id="bubble-stage" class="bubble-stage">
 						@MapStage(data.Stage)
 					</div>
 
+					<!-- Google-Earth-Style Floating Zoom & Layout Controls -->
+					<div class="map-zoom-hud" aria-label="Map zoom and layout controls">
+						<button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in (+)">+</button>
+						<span class="zoom-readout" id="zoom-readout" title="Current zoom level">100%</span>
+						<button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out (-)">−</button>
+						<div class="zoom-divider"></div>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-zoom-fit" title="Fit all circles to screen (0)">⌖ Fit</button>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-layout-reset" title="Reset manually dragged circle positions">↺ Reset</button>
+					</div>
+
 					<!-- Compact Visual Legend -->
 					<div class="map-legend" aria-label="Map legend">
-						<span class="legend-item"><span class="legend-orb-dot orb-cyan"></span> Circle = Resource (size = scale)</span>
+						<span class="legend-item">✋ Drag background to pan</span>
+						<span class="legend-item">🔍 Scroll to zoom</span>
+						<span class="legend-item"><span class="legend-orb-dot orb-cyan"></span> Drag circles to arrange</span>
 						<span class="legend-item"><span class="dot dot-ok"></span> Healthy</span>
-						<span class="legend-item"><span class="dot dot-warn"></span> Progressing</span>
-						<span class="legend-item"><span class="dot dot-error"></span> Alert / Incident</span>
-						<span class="legend-item"><span class="legend-note-icon">✎</span> Click badge on any bubble to take team notes</span>
+						<span class="legend-item"><span class="dot dot-error"></span> Alert</span>
+						<span class="legend-item"><span class="legend-note-icon">✎</span> Notes</span>
 					</div>
 				</main>
 			</div>
@@ -198,7 +210,7 @@ templ MapPage(data MapPageData) {
 }
 
 templ MapStage(stage MapStageData) {
-	<!-- Breadcrumb & Subtree Controls -->
+	<!-- Pinned Glass Breadcrumb & Subtree Bar (stays crisp regardless of zoom) -->
 	<div class="stage-bar">
 		<div class="stage-breadcrumbs">
 			<button
@@ -264,16 +276,24 @@ templ MapStage(stage MapStageData) {
 					}
 				</button>
 			} else {
-				<span class="stage-hint">Click any Namespace circle to open its subtree · Click <strong>✎</strong> to add or read notes</span>
+				<span class="stage-hint">Drag map to pan · Scroll to zoom · Drag circles to arrange · Click circle for subtree</span>
 			}
 		</div>
 	</div>
 
-	if stage.FocusedNS != nil {
-		@NamespaceSubtreeView(*stage.FocusedNS, stage)
-	} else {
-		@ClusterOrbsView(stage)
-	}
+	<!-- Pannable & Zoomable Infinite Map Viewport -->
+	<div id="map-viewport" class="map-viewport" data-map-scope={ mapScopeKey(stage) }>
+		<div id="map-world" class="map-world">
+			<svg id="map-connectors" class="map-connectors" aria-hidden="true"></svg>
+			<div id="map-content" class="map-content">
+				if stage.FocusedNS != nil {
+					@NamespaceSubtreeView(*stage.FocusedNS, stage)
+				} else {
+					@ClusterOrbsView(stage)
+				}
+			</div>
+		</div>
+	</div>
 }
 
 templ ClusterOrbsView(stage MapStageData) {
@@ -287,9 +307,10 @@ templ ClusterOrbsView(stage MapStageData) {
 			for idx, ns := range stage.Namespaces {
 				<div
 					class={ orbWrapperClass(ns.Palette, ns.HighestSubtreeSeverity, idx) }
+					data-drag-id={ fmt.Sprintf("ns:%s", ns.Resource.Ref.Name) }
 					style={ fmt.Sprintf("--orb-size: %dpx; --float-delay: -%.1fs;", ns.SizePx, float64(idx%6)*0.7) }
 				>
-					<!-- Main Namespace Circle: click zooms into subtree -->
+					<!-- Main Namespace Circle: click zooms into subtree, drag rearranges -->
 					<div
 						class="orb orb-namespace"
 						role="button"
@@ -297,7 +318,7 @@ templ ClusterOrbsView(stage MapStageData) {
 						hx-get={ mapUIURL(ns.Resource.Ref.Name, "", false, stage.SearchQuery) }
 						hx-target="#bubble-stage"
 						hx-swap="innerHTML"
-						title={ fmt.Sprintf("Click to open %s subtree (%d deployments, %d pods)", ns.Resource.Ref.Name, len(ns.Deployments), ns.TotalPods) }
+						title={ fmt.Sprintf("Click to open %s subtree (%d deployments, %d pods) · Drag to move", ns.Resource.Ref.Name, len(ns.Deployments), ns.TotalPods) }
 					>
 						<span class="orb-kind">NAMESPACE</span>
 						<span class="orb-name">{ ns.Resource.Ref.Name }</span>
@@ -361,7 +382,7 @@ templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
 					{ fmt.Sprintf("%d Deployments · %d Pods", len(ns.Deployments), ns.TotalPods) }
 				</span>
 			</div>
-			<span class="stage-hint">Click a Deployment circle to expand its Pods · Click <strong>✎</strong> on any circle for notes</span>
+			<span class="stage-hint">Drag any circle to rearrange · Click Deployment for Pods · Click <strong>✎</strong> for notes</span>
 		</div>
 
 		if len(ns.Deployments) == 0 && len(ns.StandalonePods) == 0 {
@@ -376,6 +397,8 @@ templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
 						<div class={ "deploy-cluster", templ.KV("expanded", dep.Expanded) }>
 							<div
 								class={ orbWrapperClass(dep.Palette, dep.Resource.HighestSeverity, idx) }
+								data-drag-id={ fmt.Sprintf("deploy:%s/%s", ns.Resource.Ref.Name, dep.Resource.Ref.Name) }
+								data-palette={ dep.Palette }
 								style={ fmt.Sprintf("--orb-size: %dpx; --float-delay: -%.1fs;", dep.SizePx, float64(idx%5)*0.6) }
 							>
 								<div
@@ -385,7 +408,7 @@ templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
 									hx-get={ toggleDeployURL(ns.Resource.Ref.Name, dep.Resource.Ref.Name, dep.Expanded, stage.SearchQuery) }
 									hx-target="#bubble-stage"
 									hx-swap="innerHTML"
-									title={ fmt.Sprintf("Click to %s %d pod(s) under %s", expandVerb(dep.Expanded), len(dep.Pods), dep.Resource.Ref.Name) }
+									title={ fmt.Sprintf("Click to %s %d pod(s) under %s · Drag to move", expandVerb(dep.Expanded), len(dep.Pods), dep.Resource.Ref.Name) }
 								>
 									<span class="orb-kind">DEPLOYMENT</span>
 									<span class="orb-name">{ dep.Resource.Ref.Name }</span>
@@ -422,16 +445,15 @@ templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
 								</button>
 							</div>
 
-							<!-- Expanded Pod Subtree Orbs -->
+							<!-- Expanded Pod Subtree Orbs (dynamically linked by SVG tethers!) -->
 							if dep.Expanded {
 								<div class="pod-branch">
-									<div class="branch-connector"></div>
 									if len(dep.Pods) == 0 {
 										<div class="pod-branch-empty">Scaled to 0 pods</div>
 									} else {
 										<div class="pod-orbs-row">
 											for pIdx, pod := range dep.Pods {
-												@PodOrb(pod, dep.Palette, pIdx)
+												@PodOrb(pod, dep.Palette, fmt.Sprintf("deploy:%s/%s", ns.Resource.Ref.Name, dep.Resource.Ref.Name), pIdx)
 											}
 										</div>
 									}
@@ -449,7 +471,7 @@ templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
 					</div>
 					<div class="pod-orbs-row">
 						for pIdx, pod := range ns.StandalonePods {
-							@PodOrb(pod, ns.Palette, pIdx)
+							@PodOrb(pod, ns.Palette, "", pIdx)
 						}
 					</div>
 				</div>
@@ -458,9 +480,12 @@ templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
 	</div>
 }
 
-templ PodOrb(pod domain.ResourceSummary, palette string, idx int) {
+templ PodOrb(pod domain.ResourceSummary, palette string, parentDragID string, idx int) {
 	<div
 		class={ orbWrapperClass(palette, podDisplaySeverity(pod), idx) }
+		data-drag-id={ fmt.Sprintf("pod:%s/%s", pod.Ref.Namespace, pod.Ref.Name) }
+		data-parent-id={ parentDragID }
+		data-palette={ palette }
 		style={ fmt.Sprintf("--orb-size: 118px; --float-delay: -%.1fs;", float64((idx+2)%6)*0.55) }
 	>
 		<div
@@ -470,7 +495,7 @@ templ PodOrb(pod domain.ResourceSummary, palette string, idx int) {
 			hx-get={ drawerURL(pod.Ref) }
 			hx-target="#inspector-drawer"
 			hx-swap="innerHTML"
-			title={ fmt.Sprintf("Pod %s (%s) — click to inspect & take notes", pod.Ref.Name, pod.Status) }
+			title={ fmt.Sprintf("Pod %s (%s) — click for notes · drag to arrange", pod.Ref.Name, pod.Status) }
 		>
 			<span class="orb-kind">POD</span>
 			<span class="orb-name orb-name-sm">{ shortPodLabel(pod.Ref.Name) }</span>
@@ -501,6 +526,13 @@ templ PodOrb(pod domain.ResourceSummary, palette string, idx int) {
 			}
 		</button>
 	</div>
+}
+
+func mapScopeKey(stage MapStageData) string {
+	if stage.FocusedNS != nil {
+		return "ns:" + stage.FocusedNS.Resource.Ref.Name
+	}
+	return "cluster"
 }
 
 func mapURL(ns, deploy string, expandAll bool, q string) string {
@@ -579,7 +611,6 @@ func shortPodLabel(name string) string {
 	if len(name) <= 18 {
 		return name
 	}
-	// Preserve recognizable prefix + unique random pod suffix (e.g. checkout-api…xtgc8).
 	return name[:10] + "…" + name[len(name)-6:]
 }
 

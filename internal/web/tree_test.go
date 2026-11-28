@@ -25,10 +25,31 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		t.Fatalf("GET /map status = %d", rec.Code)
 	}
 	html := rec.Body.String()
-	for _, want := range []string{"orb-namespace", "staging", "ns-jump-select", "orb-note-btn", "✎"} {
+	for _, want := range []string{
+		"orb-namespace",
+		"staging",
+		"ns-jump-select",
+		"orb-note-btn",
+		"✎",
+		"/static/map.js",
+		"id=\"map-viewport\"",
+		"id=\"map-world\"",
+		"data-drag-id=\"ns:staging\"",
+		"id=\"btn-zoom-in\"",
+		"id=\"btn-zoom-out\"",
+		"id=\"btn-zoom-fit\"",
+		"id=\"btn-layout-reset\"",
+	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("expected %q in /map HTML", want)
 		}
+	}
+
+	// Verify embedded map.js is served cleanly.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/map.js", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "KubeNotesMap") {
+		t.Fatalf("GET /static/map.js status=%d", rec.Code)
 	}
 
 	// 3. Add a note on deployment 'billing' so badges light up on the bubble map.
@@ -71,7 +92,7 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		t.Fatalf("GET /ui/map?ns=staging&deploy=billing status = %d", rec.Code)
 	}
 	podHTML := rec.Body.String()
-	if !strings.Contains(podHTML, "orb-pod") || !strings.Contains(podHTML, "orb-note-inherited") {
-		t.Fatalf("expected expanded pod orb with inherited deployment note badge")
+	if !strings.Contains(podHTML, "orb-pod") || !strings.Contains(podHTML, "orb-note-inherited") || !strings.Contains(podHTML, `data-parent-id="deploy:staging/billing"`) {
+		t.Fatalf("expected expanded pod orb with inherited deployment note badge and parent tether id")
 	}
 }
