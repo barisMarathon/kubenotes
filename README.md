@@ -33,8 +33,9 @@ make kind-up
 make kind-demo
 make kind-deploy
 
-# 4. Access the UI at http://localhost:8080
-make port-forward
+# 4. Access the UI directly via kind NodePort mapping:
+#    http://localhost:30080
+#    (or run `make port-forward` for http://localhost:8080)
 ```
 
 ## Architecture

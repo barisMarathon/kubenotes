@@ -1,0 +1,8 @@
+.git
+deploy/
+README.md
+Makefile
+Dockerfile.tools
+*.db
+*.db-shm
+*.db-wal

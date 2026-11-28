@@ -1,0 +1,9 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Exposes the kubenotes NodePort service directly on http://localhost:30080
+      - containerPort: 30080
+        hostPort: 30080
+        protocol: TCP
