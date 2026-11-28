@@ -843,6 +843,147 @@ a:hover {
   gap: 6px;
 }
 
+/* Mobile Responsive Support (App Shell, Tables, Bottom-Sheet Drawer, Auth, Admin) */
+.table-card {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 860px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .sidebar {
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-y: visible;
+  }
+
+  .sidebar-brand {
+    padding: 10px 14px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  .sidebar-nav {
+    padding: 8px 12px 10px;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .nav-section-title,
+  .sidebar-footer {
+    display: none;
+  }
+
+  .nav-list {
+    flex-direction: row;
+    gap: 6px;
+  }
+
+  .nav-item {
+    white-space: nowrap;
+    padding: 6px 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .nav-item.active {
+    border-left: 1px solid var(--accent);
+    padding-left: 10px;
+  }
+
+  .main-area {
+    height: auto;
+    overflow: visible;
+  }
+
+  .topbar {
+    height: auto;
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .topbar-controls {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .search-input {
+    width: auto;
+    flex: 1 1 160px;
+  }
+
+  .workspace-body {
+    padding: 12px;
+    overflow: visible;
+  }
+
+  .user-pill-name {
+    max-width: 78px;
+  }
+}
+
+@media (max-width: 640px) {
+  /* Native-style mobile bottom-sheet drawer */
+  .drawer-panel {
+    top: 8vh;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    border-radius: 18px 18px 0 0;
+    animation: slideUpSheet 0.18s ease-out;
+  }
+
+  @keyframes slideUpSheet {
+    from { transform: translateY(36px); opacity: 0.7; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+
+  .drawer-body {
+    padding: 14px 14px max(28px, env(safe-area-inset-bottom));
+  }
+
+  .kv-grid {
+    grid-template-columns: 98px 1fr;
+  }
+
+  /* Prevent iOS Safari auto-zoom on input focus */
+  .auth-input,
+  .note-textarea,
+  .note-form .control-input,
+  .note-form .control-select,
+  .profile-form .control-input,
+  .admin-create-form .control-input,
+  .admin-create-form .control-select {
+    font-size: 16px;
+  }
+
+  .auth-card {
+    padding: 20px 18px 18px;
+  }
+
+  .auth-footer {
+    flex-wrap: wrap;
+  }
+}
+
 .empty-state {
   padding: 42px 20px;
   text-align: center;
