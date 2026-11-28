@@ -111,12 +111,14 @@
     const { viewport, world, readout } = getEls();
     if (!viewport || !world) return;
 
-    world.style.transform = `translate3d(${state.panX}px, ${state.panY}px, 0) scale(${state.zoom})`;
+    const px = Math.round(state.panX);
+    const py = Math.round(state.panY);
+    world.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${state.zoom.toFixed(4)})`;
 
     // Move & scale the Agar.io graph-paper background in lockstep with pan & zoom.
-    const gridPx = Math.max(10, BASE_GRID_PX * state.zoom);
+    const gridPx = Math.max(10, Math.round(BASE_GRID_PX * state.zoom));
     viewport.style.backgroundSize = `${gridPx}px ${gridPx}px, ${gridPx}px ${gridPx}px, 100% 100%, 100% 100%`;
-    viewport.style.backgroundPosition = `${state.panX}px ${state.panY}px, ${state.panX}px ${state.panY}px, 0 0, 0 0`;
+    viewport.style.backgroundPosition = `${px}px ${py}px, ${px}px ${py}px, 0 0, 0 0`;
 
     if (readout) {
       readout.textContent = `${Math.round(state.zoom * 100)}%`;
@@ -124,8 +126,9 @@
   }
 
   function applyBodyVisual(b) {
-    b.el.style.setProperty("--drag-x", `${b.x.toFixed(1)}px`);
-    b.el.style.setProperty("--drag-y", `${b.y.toFixed(1)}px`);
+    // Integer pixel offsets avoid subpixel GPU raster tile seams ("strips") while dragging!
+    b.el.style.setProperty("--drag-x", `${Math.round(b.x)}px`);
+    b.el.style.setProperty("--drag-y", `${Math.round(b.y)}px`);
 
     if (b.orbEl) {
       // Subtle soft-body jelly squash/stretch around 1.0 (clamped to +/- 6% so text stays crisp).
@@ -886,6 +889,16 @@
     if (btnOut) btnOut.addEventListener("click", () => zoomCenter(1 / 1.25));
     if (btnFit) btnFit.addEventListener("click", () => fitToView(true));
     if (btnReset) btnReset.addEventListener("click", () => resetLayout());
+
+    document.body.addEventListener("click", (e) => {
+      const chip = e.target && e.target.closest && e.target.closest(".issue-chip[data-open-drawer]");
+      if (chip && window.htmx) {
+        const drawerUrl = chip.getAttribute("data-open-drawer");
+        if (drawerUrl) {
+          window.htmx.ajax("GET", drawerUrl, { target: "#inspector-drawer", swap: "innerHTML" });
+        }
+      }
+    });
 
     document.body.addEventListener("htmx:afterSwap", (e) => {
       if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {

@@ -159,9 +159,8 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		t.Fatalf("POST /ui/notes status = %d", rec.Code)
 	}
 
-	// 5. Opening namespace 'staging' shows Pods directly inside bounded rectangle (NO Deployment bubbles!),
-	// with Friendly Name, Active Issues strip, and Support Message!
-	req = httptest.NewRequest(http.MethodGet, "/ui/map?ns=staging", nil)
+	// 5. Opening namespace 'staging' with focus highlights the failing/issue pod and issue chips link to the namespace!
+	req = httptest.NewRequest(http.MethodGet, "/ui/map?ns=staging&focus=pods%2Fstaging%2Fbilling-abc123-xyz", nil)
 	req.Header.Set("HX-Request", "true")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
@@ -173,6 +172,10 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 	for _, want := range []string{
 		`data-bounds-box="true"`,
 		"orb-pod",
+		"orb-focused",
+		`data-focused="true"`,
+		`hx-get="/ui/map?mode=simple&amp;ns=staging&amp;focus=pods%2Fstaging%2Fbilling-abc123-xyz"`,
+		`data-open-drawer="/ui/drawer/pods/staging/billing-abc123-xyz"`,
 		"Card Payment Service",
 		"Healthy",
 		"1 Active",

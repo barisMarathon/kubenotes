@@ -40,6 +40,7 @@ type MapStageData struct {
 	FocusedNS          *NamespaceNode
 	ActiveIssues       []ActiveIssue
 	SelectedNS         string
+	FocusedKey         string
 	ShowSystem         bool
 	HiddenSystemCount  int
 	SimpleMode         bool
@@ -319,7 +320,7 @@ templ MapStage(stage MapStageData) {
 	</div>
 
 	<!-- Active Issues Triage Strip (Instant Status Board for IT Support & Ops) -->
-	@ActiveIssuesStrip(stage.ActiveIssues, stage.SimpleMode)
+	@ActiveIssuesStrip(stage)
 
 	<!-- Pannable & Zoomable Infinite Map Viewport -->
 	<div id="map-viewport" class="map-viewport" data-map-scope={ mapScopeKey(stage) }>
@@ -336,8 +337,8 @@ templ MapStage(stage MapStageData) {
 	</div>
 }
 
-templ ActiveIssuesStrip(issues []ActiveIssue, simpleMode bool) {
-	if len(issues) == 0 {
+templ ActiveIssuesStrip(stage MapStageData) {
+	if len(stage.ActiveIssues) == 0 {
 		<div class="issues-strip issues-strip-ok" id="active-issues-strip">
 			<span class="dot dot-ok"></span>
 			<strong>All Systems Healthy</strong>
@@ -348,8 +349,8 @@ templ ActiveIssuesStrip(issues []ActiveIssue, simpleMode bool) {
 			<div class="issues-strip-label">
 				<span class="dot dot-error"></span>
 				<strong>
-					{ fmt.Sprintf("%d", len(issues)) } Active
-					if len(issues) == 1 {
+					{ fmt.Sprintf("%d", len(stage.ActiveIssues)) } Active
+					if len(stage.ActiveIssues) == 1 {
 						Issue
 					} else {
 						Issues
@@ -357,14 +358,15 @@ templ ActiveIssuesStrip(issues []ActiveIssue, simpleMode bool) {
 				</strong>
 			</div>
 			<div class="issues-pills-scroll">
-				for _, iss := range issues {
+				for _, iss := range stage.ActiveIssues {
 					<button
 						type="button"
 						class={ "issue-chip issue-chip-" + iss.Tone }
-						hx-get={ drawerURL(iss.Ref) }
-						hx-target="#inspector-drawer"
+						hx-get={ mapIssueURL(iss.Namespace, iss.Ref.Key(), stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
+						hx-target="#bubble-stage"
 						hx-swap="innerHTML"
-						title="Click to open full details and team updates"
+						data-open-drawer={ drawerURL(iss.Ref) }
+						title={ fmt.Sprintf("Open %s namespace and highlight %s", iss.Namespace, iss.Title) }
 					>
 						<span class="issue-chip-badge">{ iss.Badge }</span>
 						<span class="issue-chip-title">{ iss.Title }</span>
@@ -506,18 +508,21 @@ templ NamespacePodsView(ns NamespaceNode, stage MapStageData) {
 		} else {
 			<div class="pods-arena">
 				for pIdx, pod := range ns.Pods {
-					@PodOrb(pod, ns.Palette, stage.SimpleMode, pIdx)
+					@PodOrb(pod, ns.Palette, stage.SimpleMode, isPodFocused(pod, stage.FocusedKey), pIdx)
 				}
 			</div>
 		}
 	</div>
 }
 
-templ PodOrb(pod domain.ResourceSummary, palette string, simpleMode bool, idx int) {
+templ PodOrb(pod domain.ResourceSummary, palette string, simpleMode bool, focused bool, idx int) {
 	<div
-		class={ orbWrapperClass(palette, podAlertSeverity(pod), idx) }
+		class={ orbWrapperClass(palette, podAlertSeverity(pod), idx), templ.KV("orb-focused", focused) }
 		data-drag-id={ fmt.Sprintf("pod:%s/%s", pod.Ref.Namespace, pod.Ref.Name) }
 		data-palette={ palette }
+		if focused {
+			data-focused="true"
+		}
 		style={ fmt.Sprintf("--orb-size: 146px; --float-delay: -%.1fs;", float64((idx+2)%6)*0.55) }
 	>
 		<div
@@ -584,6 +589,31 @@ func mapURL(ns string, showSys bool, simpleMode bool, q string) string {
 
 func mapUIURL(ns string, showSys bool, simpleMode bool, q string) string {
 	return buildMapPath("/ui/map", ns, showSys, simpleMode, q)
+}
+
+func mapIssueURL(ns, focusKey string, showSys bool, simpleMode bool, q string) string {
+	base := buildMapPath("/ui/map", ns, showSys, simpleMode, q)
+	if focusKey == "" {
+		return base
+	}
+	sep := "?"
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
+	return base + sep + "focus=" + url.QueryEscape(focusKey)
+}
+
+func isPodFocused(pod domain.ResourceSummary, focusKey string) bool {
+	if focusKey == "" {
+		return false
+	}
+	if pod.Ref.Key() == focusKey {
+		return true
+	}
+	if pod.OwnerRef != nil && pod.OwnerRef.Key() == focusKey {
+		return true
+	}
+	return false
 }
 
 func buildMapPath(base, ns string, showSys bool, simpleMode bool, q string) string {
