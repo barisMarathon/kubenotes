@@ -1,0 +1,605 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+// NamespaceNode represents a Namespace orb and its nested Deployments + standalone Pods.
+type NamespaceNode struct {
+	Resource               domain.ResourceSummary
+	Palette                string
+	SizePx                 int
+	Deployments            []DeploymentNode
+	StandalonePods         []domain.ResourceSummary
+	TotalPods              int
+	TotalNotes             int
+	HighestSubtreeSeverity domain.Severity
+}
+
+// DeploymentNode represents a Deployment orb and its orbiting Pod orbs.
+type DeploymentNode struct {
+	Resource domain.ResourceSummary
+	Pods     []domain.ResourceSummary
+	Palette  string
+	SizePx   int
+	Expanded bool
+}
+
+// MapStageData drives the Agar.io-style interactive Bubble Map stage.
+type MapStageData struct {
+	Namespaces     []NamespaceNode
+	FocusedNS      *NamespaceNode
+	SelectedNS     string
+	ExpandedDeploy string
+	ExpandAll      bool
+	SearchQuery    string
+	Now            time.Time
+}
+
+// MapPageData wraps the full Main View page with shell chrome.
+type MapPageData struct {
+	Shell ShellData
+	Stage MapStageData
+}
+
+templ MapPage(data MapPageData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>Cluster Bubble Map — KubeNotes</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href="/static/map.css"/>
+			<script src="/static/htmx.min.js"></script>
+		</head>
+		<body class="map-body">
+			<div class="map-shell">
+				<!-- Floating Agar.io HUD Topbar -->
+				<header class="map-hud">
+					<div class="hud-left">
+						<a href="/map" class="hud-brand" title="Back to Cluster Map">
+							<span class="brand-logo">KN</span>
+							<span>
+								<span class="brand-title">KubeNotes</span>
+								<span class="hud-cluster-sub">
+									if data.Shell.Cluster.Connected {
+										<span class="dot dot-ok"></span>
+									} else {
+										<span class="dot dot-error"></span>
+									}
+									{ data.Shell.Cluster.Name }
+								</span>
+							</span>
+						</a>
+						<span class="ro-badge" title="Strictly Read-Only Kubernetes RBAC">RO</span>
+
+						<nav class="hud-view-tabs" aria-label="Views">
+							<a href={ templ.SafeURL(mapURL(data.Shell.SelectedNS, "", false, "")) } class="hud-tab active">
+								◉ Bubble Map
+							</a>
+							<a href={ templ.SafeURL(resourceNavURL(domain.KindDeployment, data.Shell.SelectedNS)) } class="hud-tab">
+								☰ Table View
+							</a>
+							<a href={ templ.SafeURL(notesNavURL(data.Shell.SelectedNS)) } class="hud-tab">
+								✎ All Notes
+								<span class="hud-tab-count">{ fmt.Sprintf("%d", data.Shell.TotalNotes) }</span>
+							</a>
+						</nav>
+					</div>
+
+					<div class="hud-right">
+						<form
+							id="map-filter-form"
+							class="hud-controls"
+							hx-get="/ui/map"
+							hx-target="#bubble-stage"
+							hx-swap="innerHTML"
+							hx-indicator="#map-loading"
+							hx-trigger="change, submit, notesChanged from:body"
+						>
+							<input type="hidden" id="map-state-deploy" name="deploy" value={ data.Stage.ExpandedDeploy }/>
+							<input type="hidden" id="map-state-expand" name="expand" value={ expandParam(data.Stage.ExpandAll) }/>
+							<select
+								id="ns-jump-select"
+								name="ns"
+								class="hud-select"
+								aria-label="Jump to namespace"
+								onchange="document.getElementById('map-state-deploy').value='';document.getElementById('map-state-expand').value='';"
+							>
+								<option value="" selected?={ data.Stage.SelectedNS == "" }>🌐 All Namespaces (Cluster)</option>
+								for _, ns := range data.Shell.Namespaces {
+									<option value={ ns } selected?={ data.Stage.SelectedNS == ns }>
+										◎ { ns }
+									</option>
+								}
+							</select>
+							<input
+								type="search"
+								name="q"
+								value={ data.Stage.SearchQuery }
+								placeholder="Find namespace, deploy, pod…"
+								class="hud-input"
+								hx-get="/ui/map"
+								hx-target="#bubble-stage"
+								hx-include="#map-filter-form"
+								hx-trigger="keyup changed delay:200ms, search"
+								hx-indicator="#map-loading"
+							/>
+							<button type="submit" class="btn" title="Refresh cluster map">↻</button>
+						</form>
+
+						<form
+							class="author-box"
+							hx-post="/ui/author"
+							hx-swap="none"
+							hx-trigger="change delay:300ms"
+						>
+							<label for="map-author">Author</label>
+							<input
+								id="map-author"
+								name="author"
+								type="text"
+								value={ data.Shell.Author }
+								placeholder="your-name"
+								class="author-input"
+							/>
+						</form>
+						<span id="map-loading" class="htmx-indicator">Syncing…</span>
+					</div>
+				</header>
+
+				<!-- Agar.io Interactive Grid Canvas -->
+				<main class="map-canvas">
+					if data.Shell.ErrorMessage != "" {
+						<div class="alert-banner" style="max-width: 720px; margin: 16px auto 0;">{ data.Shell.ErrorMessage }</div>
+					}
+					<div id="bubble-stage" class="bubble-stage">
+						@MapStage(data.Stage)
+					</div>
+
+					<!-- Compact Visual Legend -->
+					<div class="map-legend" aria-label="Map legend">
+						<span class="legend-item"><span class="legend-orb-dot orb-cyan"></span> Circle = Resource (size = scale)</span>
+						<span class="legend-item"><span class="dot dot-ok"></span> Healthy</span>
+						<span class="legend-item"><span class="dot dot-warn"></span> Progressing</span>
+						<span class="legend-item"><span class="dot dot-error"></span> Alert / Incident</span>
+						<span class="legend-item"><span class="legend-note-icon">✎</span> Click badge on any bubble to take team notes</span>
+					</div>
+				</main>
+			</div>
+
+			<div id="inspector-drawer" class="drawer-container"></div>
+			<script>
+				document.addEventListener("keydown", function (e) {
+					if (e.key === "Escape") {
+						const drawer = document.getElementById("inspector-drawer");
+						if (drawer) drawer.innerHTML = "";
+					}
+				});
+				// Keep the top namespace dropdown and subtree state synced when navigating by clicking bubbles!
+				document.body.addEventListener("mapStateChanged", function (e) {
+					if (!e.detail) return;
+					const sel = document.getElementById("ns-jump-select");
+					const dep = document.getElementById("map-state-deploy");
+					const exp = document.getElementById("map-state-expand");
+					if (sel && typeof e.detail.ns === "string") sel.value = e.detail.ns;
+					if (dep && typeof e.detail.deploy === "string") dep.value = e.detail.deploy;
+					if (exp && typeof e.detail.expand === "string") exp.value = e.detail.expand;
+				});
+			</script>
+		</body>
+	</html>
+}
+
+templ MapStage(stage MapStageData) {
+	<!-- Breadcrumb & Subtree Controls -->
+	<div class="stage-bar">
+		<div class="stage-breadcrumbs">
+			<button
+				type="button"
+				class={ "crumb-btn", templ.KV("active", stage.FocusedNS == nil) }
+				hx-get={ mapUIURL("", "", false, stage.SearchQuery) }
+				hx-target="#bubble-stage"
+				hx-swap="innerHTML"
+			>
+				🌐 Cluster ({ fmt.Sprintf("%d", len(stage.Namespaces)) } ns)
+			</button>
+			if stage.FocusedNS != nil {
+				<span class="crumb-sep">›</span>
+				<button
+					type="button"
+					class={ "crumb-btn", templ.KV("active", stage.ExpandedDeploy == "" && !stage.ExpandAll) }
+					hx-get={ mapUIURL(stage.FocusedNS.Resource.Ref.Name, "", false, stage.SearchQuery) }
+					hx-target="#bubble-stage"
+					hx-swap="innerHTML"
+				>
+					◎ { stage.FocusedNS.Resource.Ref.Name }
+				</button>
+				if stage.ExpandedDeploy != "" {
+					<span class="crumb-sep">›</span>
+					<span class="crumb-current">◈ { stage.ExpandedDeploy }</span>
+				}
+			}
+		</div>
+
+		<div class="stage-actions">
+			if stage.FocusedNS != nil {
+				if stage.ExpandAll {
+					<button
+						type="button"
+						class="btn"
+						hx-get={ mapUIURL(stage.FocusedNS.Resource.Ref.Name, "", false, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+					>
+						Collapse Subtrees
+					</button>
+				} else if len(stage.FocusedNS.Deployments) > 0 {
+					<button
+						type="button"
+						class="btn"
+						hx-get={ mapUIURL(stage.FocusedNS.Resource.Ref.Name, "", true, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+					>
+						Expand All Pods
+					</button>
+				}
+				<button
+					type="button"
+					class="btn btn-primary"
+					hx-get={ drawerURL(stage.FocusedNS.Resource.Ref) }
+					hx-target="#inspector-drawer"
+					hx-swap="innerHTML"
+				>
+					✎ Namespace Notes
+					if stage.FocusedNS.Resource.NoteCount > 0 {
+						({ fmt.Sprintf("%d", stage.FocusedNS.Resource.NoteCount) })
+					}
+				</button>
+			} else {
+				<span class="stage-hint">Click any Namespace circle to open its subtree · Click <strong>✎</strong> to add or read notes</span>
+			}
+		</div>
+	</div>
+
+	if stage.FocusedNS != nil {
+		@NamespaceSubtreeView(*stage.FocusedNS, stage)
+	} else {
+		@ClusterOrbsView(stage)
+	}
+}
+
+templ ClusterOrbsView(stage MapStageData) {
+	if len(stage.Namespaces) == 0 {
+		<div class="map-empty">
+			<h3>No matching resources</h3>
+			<p>Clear your search filter or check cluster connectivity.</p>
+		</div>
+	} else {
+		<div class="orbs-arena cluster-arena">
+			for idx, ns := range stage.Namespaces {
+				<div
+					class={ orbWrapperClass(ns.Palette, ns.HighestSubtreeSeverity, idx) }
+					style={ fmt.Sprintf("--orb-size: %dpx; --float-delay: -%.1fs;", ns.SizePx, float64(idx%6)*0.7) }
+				>
+					<!-- Main Namespace Circle: click zooms into subtree -->
+					<div
+						class="orb orb-namespace"
+						role="button"
+						tabindex="0"
+						hx-get={ mapUIURL(ns.Resource.Ref.Name, "", false, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+						title={ fmt.Sprintf("Click to open %s subtree (%d deployments, %d pods)", ns.Resource.Ref.Name, len(ns.Deployments), ns.TotalPods) }
+					>
+						<span class="orb-kind">NAMESPACE</span>
+						<span class="orb-name">{ ns.Resource.Ref.Name }</span>
+						<span class="orb-stats">
+							<span class={ dotClass(ns.Resource.StatusTone) }></span>
+							{ fmt.Sprintf("%d deploy · %d pods", len(ns.Deployments), ns.TotalPods) }
+						</span>
+						if ns.TotalNotes > 0 {
+							<span class="orb-sub-notes">
+								{ fmt.Sprintf("%d total notes in subtree", ns.TotalNotes) }
+							</span>
+						} else {
+							<span class="orb-cta">Open subtree →</span>
+						}
+					</div>
+
+					<!-- Dedicated Floating Add/View Note Icon on Bubble Rim -->
+					<button
+						type="button"
+						class={ orbNoteBtnClass(ns.Resource.HighestSeverity, ns.Resource.NoteCount, ns.HighestSubtreeSeverity, ns.TotalNotes) }
+						hx-get={ drawerURL(ns.Resource.Ref) }
+						hx-target="#inspector-drawer"
+						hx-swap="innerHTML"
+						onclick="event.stopPropagation()"
+						title={ fmt.Sprintf("View or add team notes on namespace %s", ns.Resource.Ref.Name) }
+					>
+						<span class="orb-note-glyph">✎</span>
+						if ns.Resource.NoteCount > 0 {
+							<span>{ fmt.Sprintf("%d", ns.Resource.NoteCount) }</span>
+						}
+					</button>
+
+					<!-- Orbiting Preview Dots for Deployments -->
+					if len(ns.Deployments) > 0 {
+						<div class="orb-satellites" aria-hidden="true">
+							for dIdx := range miniOrbitCount(len(ns.Deployments)) {
+								<span
+									class="sat-dot"
+									style={ fmt.Sprintf("--sat-angle: %ddeg;", dIdx*42+140) }
+								></span>
+							}
+						</div>
+					}
+				</div>
+			}
+		</div>
+	}
+}
+
+templ NamespaceSubtreeView(ns NamespaceNode, stage MapStageData) {
+	<div class={ "ns-membrane " + ns.Palette }>
+		<div class="ns-membrane-header">
+			<div class="ns-membrane-title">
+				<span class={ "legend-orb-dot " + ns.Palette }></span>
+				<h2>{ ns.Resource.Ref.Name }</h2>
+				<span class={ statusClass(ns.Resource.StatusTone) }>
+					<span class={ dotClass(ns.Resource.StatusTone) }></span>
+					{ ns.Resource.Status }
+				</span>
+				<span class="ns-summary-chip">
+					{ fmt.Sprintf("%d Deployments · %d Pods", len(ns.Deployments), ns.TotalPods) }
+				</span>
+			</div>
+			<span class="stage-hint">Click a Deployment circle to expand its Pods · Click <strong>✎</strong> on any circle for notes</span>
+		</div>
+
+		if len(ns.Deployments) == 0 && len(ns.StandalonePods) == 0 {
+			<div class="map-empty">
+				<h3>No deployments or pods in { ns.Resource.Ref.Name }</h3>
+				<p>You can still attach team notes to this namespace using the <strong>✎ Namespace Notes</strong> button above.</p>
+			</div>
+		} else {
+			if len(ns.Deployments) > 0 {
+				<div class="subtree-grid">
+					for idx, dep := range ns.Deployments {
+						<div class={ "deploy-cluster", templ.KV("expanded", dep.Expanded) }>
+							<div
+								class={ orbWrapperClass(dep.Palette, dep.Resource.HighestSeverity, idx) }
+								style={ fmt.Sprintf("--orb-size: %dpx; --float-delay: -%.1fs;", dep.SizePx, float64(idx%5)*0.6) }
+							>
+								<div
+									class={ "orb orb-deployment", templ.KV("orb-expanded", dep.Expanded) }
+									role="button"
+									tabindex="0"
+									hx-get={ toggleDeployURL(ns.Resource.Ref.Name, dep.Resource.Ref.Name, dep.Expanded, stage.SearchQuery) }
+									hx-target="#bubble-stage"
+									hx-swap="innerHTML"
+									title={ fmt.Sprintf("Click to %s %d pod(s) under %s", expandVerb(dep.Expanded), len(dep.Pods), dep.Resource.Ref.Name) }
+								>
+									<span class="orb-kind">DEPLOYMENT</span>
+									<span class="orb-name">{ dep.Resource.Ref.Name }</span>
+									<span class="orb-stats">
+										<span class={ dotClass(dep.Resource.StatusTone) }></span>
+										{ dep.Resource.Ready } · { dep.Resource.Status }
+									</span>
+									<span class="orb-cta">
+										if dep.Expanded {
+											▲ { fmt.Sprintf("%d pods", len(dep.Pods)) }
+										} else {
+											▼ { fmt.Sprintf("%d pods", len(dep.Pods)) }
+										}
+									</span>
+								</div>
+
+								<!-- Floating Note Icon for Deployment -->
+								<button
+									type="button"
+									class={ orbNoteBtnClass(dep.Resource.HighestSeverity, dep.Resource.NoteCount, "", 0) }
+									hx-get={ drawerURL(dep.Resource.Ref) }
+									hx-target="#inspector-drawer"
+									hx-swap="innerHTML"
+									onclick="event.stopPropagation()"
+									title={ fmt.Sprintf("View or add team notes on deployment %s", dep.Resource.Ref.Name) }
+								>
+									<span class="orb-note-glyph">✎</span>
+									if dep.Resource.NoteCount > 0 {
+										if dep.Resource.PinnedNoteCount > 0 {
+											<span>★</span>
+										}
+										<span>{ fmt.Sprintf("%d", dep.Resource.NoteCount) }</span>
+									}
+								</button>
+							</div>
+
+							<!-- Expanded Pod Subtree Orbs -->
+							if dep.Expanded {
+								<div class="pod-branch">
+									<div class="branch-connector"></div>
+									if len(dep.Pods) == 0 {
+										<div class="pod-branch-empty">Scaled to 0 pods</div>
+									} else {
+										<div class="pod-orbs-row">
+											for pIdx, pod := range dep.Pods {
+												@PodOrb(pod, dep.Palette, pIdx)
+											}
+										</div>
+									}
+								</div>
+							}
+						</div>
+					}
+				</div>
+			}
+
+			if len(ns.StandalonePods) > 0 {
+				<div class="standalone-section">
+					<div class="standalone-title">
+						Standalone / System Pods ({ fmt.Sprintf("%d", len(ns.StandalonePods)) })
+					</div>
+					<div class="pod-orbs-row">
+						for pIdx, pod := range ns.StandalonePods {
+							@PodOrb(pod, ns.Palette, pIdx)
+						}
+					</div>
+				</div>
+			}
+		}
+	</div>
+}
+
+templ PodOrb(pod domain.ResourceSummary, palette string, idx int) {
+	<div
+		class={ orbWrapperClass(palette, podDisplaySeverity(pod), idx) }
+		style={ fmt.Sprintf("--orb-size: 118px; --float-delay: -%.1fs;", float64((idx+2)%6)*0.55) }
+	>
+		<div
+			class="orb orb-pod"
+			role="button"
+			tabindex="0"
+			hx-get={ drawerURL(pod.Ref) }
+			hx-target="#inspector-drawer"
+			hx-swap="innerHTML"
+			title={ fmt.Sprintf("Pod %s (%s) — click to inspect & take notes", pod.Ref.Name, pod.Status) }
+		>
+			<span class="orb-kind">POD</span>
+			<span class="orb-name orb-name-sm">{ shortPodLabel(pod.Ref.Name) }</span>
+			<span class="orb-stats">
+				<span class={ dotClass(pod.StatusTone) }></span>
+				{ pod.Ready }
+				if pod.Restarts > 0 {
+					· { fmt.Sprintf("%dr", pod.Restarts) }
+				}
+			</span>
+		</div>
+
+		<!-- Floating Note Icon for Pod (shows direct notes or inherited deploy count!) -->
+		<button
+			type="button"
+			class={ podNoteBtnClass(pod) }
+			hx-get={ drawerURL(pod.Ref) }
+			hx-target="#inspector-drawer"
+			hx-swap="innerHTML"
+			onclick="event.stopPropagation()"
+			title={ fmt.Sprintf("Notes for pod %s", pod.Ref.Name) }
+		>
+			<span class="orb-note-glyph">✎</span>
+			if pod.NoteCount > 0 {
+				<span>{ fmt.Sprintf("%d", pod.NoteCount) }</span>
+			} else if pod.WorkloadNoteCount > 0 {
+				<span>↳{ fmt.Sprintf("%d", pod.WorkloadNoteCount) }</span>
+			}
+		</button>
+	</div>
+}
+
+func mapURL(ns, deploy string, expandAll bool, q string) string {
+	return buildMapPath("/map", ns, deploy, expandAll, q)
+}
+
+func mapUIURL(ns, deploy string, expandAll bool, q string) string {
+	return buildMapPath("/ui/map", ns, deploy, expandAll, q)
+}
+
+func toggleDeployURL(ns, deploy string, currentlyExpanded bool, q string) string {
+	if currentlyExpanded {
+		return mapUIURL(ns, "", false, q)
+	}
+	return mapUIURL(ns, deploy, false, q)
+}
+
+func buildMapPath(base, ns, deploy string, expandAll bool, q string) string {
+	v := url.Values{}
+	if ns != "" {
+		v.Set("ns", ns)
+	}
+	if deploy != "" {
+		v.Set("deploy", deploy)
+	}
+	if expandAll {
+		v.Set("expand", "all")
+	}
+	if strings.TrimSpace(q) != "" {
+		v.Set("q", strings.TrimSpace(q))
+	}
+	if enc := v.Encode(); enc != "" {
+		return base + "?" + enc
+	}
+	return base
+}
+
+func orbWrapperClass(palette string, sev domain.Severity, idx int) string {
+	cls := "orb-wrap " + palette
+	if sev == domain.SeverityIncident {
+		cls += " orb-alert-incident"
+	} else if sev == domain.SeverityWarning {
+		cls += " orb-alert-warning"
+	}
+	return cls
+}
+
+func orbNoteBtnClass(directSev domain.Severity, directCount int, subtreeSev domain.Severity, subtreeCount int) string {
+	if directCount > 0 {
+		return "orb-note-btn orb-note-" + string(directSev)
+	}
+	if subtreeCount > 0 && subtreeSev != "" {
+		return "orb-note-btn orb-note-subtle orb-note-" + string(subtreeSev)
+	}
+	return "orb-note-btn orb-note-add"
+}
+
+func podNoteBtnClass(pod domain.ResourceSummary) string {
+	if pod.NoteCount > 0 {
+		return "orb-note-btn orb-note-" + string(pod.HighestSeverity)
+	}
+	if pod.WorkloadNoteCount > 0 {
+		return "orb-note-btn orb-note-inherited orb-note-" + string(pod.WorkloadHighestSeverity)
+	}
+	return "orb-note-btn orb-note-add"
+}
+
+func podDisplaySeverity(pod domain.ResourceSummary) domain.Severity {
+	if pod.NoteCount > 0 {
+		return pod.HighestSeverity
+	}
+	return pod.WorkloadHighestSeverity
+}
+
+func shortPodLabel(name string) string {
+	if len(name) <= 18 {
+		return name
+	}
+	// Preserve recognizable prefix + unique random pod suffix (e.g. checkout-api…xtgc8).
+	return name[:10] + "…" + name[len(name)-6:]
+}
+
+func miniOrbitCount(n int) int {
+	if n > 6 {
+		return 6
+	}
+	return n
+}
+
+func expandVerb(expanded bool) string {
+	if expanded {
+		return "collapse"
+	}
+	return "expand"
+}
+
+func expandParam(expandAll bool) string {
+	if expandAll {
+		return "all"
+	}
+	return ""
+}

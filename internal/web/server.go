@@ -62,12 +62,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleHealthz)
 
-	// Full-page FreeLens-inspired views.
+	// Full-page views (Main Bubble Map + FreeLens Table + Team Notes Feed).
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
+	s.mux.HandleFunc("GET /map", s.handleMapPage)
 	s.mux.HandleFunc("GET /resources/{kind}", s.handleResourcesPage)
 	s.mux.HandleFunc("GET /notes", s.handleNotesFeedPage)
 
 	// HTMX fragments.
+	s.mux.HandleFunc("GET /ui/map", s.handleMapFragment)
 	s.mux.HandleFunc("GET /ui/resources/{kind}", s.handleResourcesTableFragment)
 	s.mux.HandleFunc("GET /ui/notes-feed", s.handleNotesFeedFragment)
 	s.mux.HandleFunc("GET /ui/drawer/close", s.handleDrawerClose)
@@ -98,7 +100,81 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/resources/deployments", http.StatusFound)
+	http.Redirect(w, r, "/map", http.StatusFound)
+}
+
+func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	expandedDeploy := strings.TrimSpace(r.URL.Query().Get("deploy"))
+	expandAll := r.URL.Query().Get("expand") == "all"
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	shell := s.buildShellData(ctx, r, "map", selectedNS, query)
+	stage, err := s.buildMapView(ctx, selectedNS, expandedDeploy, expandAll, query)
+	if err != nil {
+		s.logger.Error("build bubble map failed", "err", err)
+		shell.ErrorMessage = fmt.Sprintf("Failed to read cluster topology: %v", err)
+	}
+	stage.Now = time.Now().UTC()
+
+	renderTempl(w, r, http.StatusOK, templates.MapPage(templates.MapPageData{
+		Shell: shell,
+		Stage: stage,
+	}))
+}
+
+func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	expandedDeploy := strings.TrimSpace(r.URL.Query().Get("deploy"))
+	expandAll := r.URL.Query().Get("expand") == "all"
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	stage, err := s.buildMapView(ctx, selectedNS, expandedDeploy, expandAll, query)
+	if err != nil {
+		s.logger.Error("build bubble map fragment failed", "err", err)
+		http.Error(w, fmt.Sprintf("Failed to read cluster topology: %v", err), http.StatusBadGateway)
+		return
+	}
+	stage.Now = time.Now().UTC()
+
+	if r.Header.Get("HX-Request") == "true" {
+		q := url.Values{}
+		if selectedNS != "" {
+			q.Set("ns", selectedNS)
+		}
+		if expandedDeploy != "" {
+			q.Set("deploy", expandedDeploy)
+		}
+		if expandAll {
+			q.Set("expand", "all")
+		}
+		if query != "" {
+			q.Set("q", query)
+		}
+		pushURL := "/map"
+		if enc := q.Encode(); enc != "" {
+			pushURL += "?" + enc
+		}
+		w.Header().Set("HX-Replace-Url", pushURL)
+
+		// Sync the top Namespace dropdown & expanded subtree state when navigating by clicking bubbles.
+		expandVal := ""
+		if expandAll {
+			expandVal = "all"
+		}
+		triggerPayload, _ := json.Marshal(map[string]any{
+			"mapStateChanged": map[string]string{
+				"ns":     selectedNS,
+				"deploy": expandedDeploy,
+				"expand": expandVal,
+			},
+		})
+		w.Header().Set("HX-Trigger", string(triggerPayload))
+	}
+
+	renderTempl(w, r, http.StatusOK, templates.MapStage(stage))
 }
 
 func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
