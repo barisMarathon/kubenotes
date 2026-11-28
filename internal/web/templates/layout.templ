@@ -78,6 +78,18 @@ templ Sidebar(data ShellData) {
 		</div>
 		<nav class="sidebar-nav">
 			<div>
+				<div class="nav-section-title">Visualizations</div>
+				<div class="nav-list">
+					<a
+						href={ templ.SafeURL(mapURL(data.SelectedNS, false, true, "")) }
+						class="nav-item"
+					>
+						<span class="nav-item-label">◉ Bubble Map</span>
+						<span class="nav-count">Main</span>
+					</a>
+				</div>
+			</div>
+			<div>
 				<div class="nav-section-title">Cluster</div>
 				<div class="nav-list">
 					for _, spec := range domain.SupportedKinds() {

@@ -14,9 +14,11 @@ import (
 type DrawerData struct {
 	Detail         domain.ResourceDetail
 	KindSpec       domain.KindSpec
+	ProfileTarget  domain.ResourceRef
 	Notes          []domain.Note
 	InheritedNotes []domain.Note // Parent Deployment + previous pod notes shown on Pods
 	DefaultAuthor  string
+	SimpleMode     bool
 	Now            time.Time
 	FormError      string
 }
@@ -32,16 +34,33 @@ templ ResourceDrawer(data DrawerData) {
 		<div class="drawer-header">
 			<div class="drawer-title-group">
 				<div class="drawer-kind-row">
-					<span class="kind-badge">{ data.KindSpec.Singular }</span>
+					<span class="kind-badge">{ drawerKindLabel(data.KindSpec, data.SimpleMode) }</span>
 					if data.Detail.Summary.Ref.Namespace != "" {
 						<span class="ns-chip">{ data.Detail.Summary.Ref.Namespace }</span>
 					}
 					<span class={ statusClass(data.Detail.Summary.StatusTone) }>
 						<span class={ dotClass(data.Detail.Summary.StatusTone) }></span>
-						{ data.Detail.Summary.Status }
+						if data.SimpleMode {
+							{ domain.PlainStatus(data.Detail.Summary.Status, data.Detail.Summary.StatusTone) }
+						} else {
+							{ data.Detail.Summary.Status }
+						}
 					</span>
 				</div>
-				<h2 class="drawer-name">{ data.Detail.Summary.Ref.Name }</h2>
+				<h2 class="drawer-name">
+					if data.Detail.Summary.DisplayName != "" {
+						{ data.Detail.Summary.DisplayName }
+					} else if data.SimpleMode && data.Detail.Summary.OwnerRef != nil {
+						{ data.Detail.Summary.OwnerRef.Name }
+					} else {
+						{ data.Detail.Summary.Ref.Name }
+					}
+				</h2>
+				if data.Detail.Summary.DisplayName != "" || (data.SimpleMode && data.Detail.Summary.OwnerRef != nil) {
+					<div class="mono" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+						{ data.Detail.Summary.Ref.Name }
+					</div>
+				}
 			</div>
 			<button
 				type="button"
@@ -55,31 +74,42 @@ templ ResourceDrawer(data DrawerData) {
 			</button>
 		</div>
 		<div class="drawer-body">
+			<!-- Plain-English Friendly Alias & Purpose Editor (helps IT Support immediately recognize services) -->
+			<section class="drawer-section" id="profile-section">
+				@ProfileEditorCard(data.ProfileTarget, data.Detail.Summary.DisplayName, data.Detail.Summary.Description, false)
+			</section>
+
 			<!-- Team Notes Section (Primary Focus) -->
 			<section class="drawer-section" id="notes-section">
 				@NotesSection(data.Detail.Summary.Ref, data.Detail.Summary.OwnerRef, data.Notes, data.DefaultAuthor, data.FormError)
 			</section>
 
-			<!-- Carried-over Parent Deployment & Previous Pod Notes when viewing a Pod -->
+			<!-- Carried-over Service History when viewing a Pod -->
 			if data.Detail.Summary.OwnerRef != nil {
 				<section class="inherited-banner">
 					<div class="drawer-section-header">
 						<h3 class="drawer-section-title">
-							Workload History · deploy/{ data.Detail.Summary.OwnerRef.Name } ({ fmt.Sprintf("%d", len(data.InheritedNotes)) })
+							if data.SimpleMode {
+								Service History · { data.Detail.Summary.OwnerRef.Name } ({ fmt.Sprintf("%d", len(data.InheritedNotes)) })
+							} else {
+								Workload History · deploy/{ data.Detail.Summary.OwnerRef.Name } ({ fmt.Sprintf("%d", len(data.InheritedNotes)) })
+							}
 						</h3>
-						<button
-							type="button"
-							class="btn btn-ghost"
-							hx-get={ drawerURL(*data.Detail.Summary.OwnerRef) }
-							hx-target="#inspector-drawer"
-							hx-swap="innerHTML"
-						>
-							Open Deployment →
-						</button>
+						if !data.SimpleMode {
+							<button
+								type="button"
+								class="btn btn-ghost"
+								hx-get={ drawerURL(*data.Detail.Summary.OwnerRef) }
+								hx-target="#inspector-drawer"
+								hx-swap="innerHTML"
+							>
+								Open Deployment →
+							</button>
+						}
 					</div>
 					if len(data.InheritedNotes) == 0 {
 						<div style="font-size: 12px; color: var(--text-muted);">
-							No carried-over notes yet. Notes linked to this Deployment automatically follow newly recreated pods.
+							No earlier service notes yet. Notes saved here automatically survive restarts.
 						</div>
 					} else {
 						<div class="notes-stack">
@@ -90,19 +120,23 @@ templ ResourceDrawer(data DrawerData) {
 											<span class="author-avatar">{ authorInitials(n.Author) }</span>
 											<span class="note-author">{ n.Author }</span>
 											<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+											@NoteStatusPill(n)
 											if n.Pinned {
 												<span class="pin-tag">★ Pinned</span>
 											}
 											if n.ResourceKind == domain.KindPod {
-												<span class="origin-chip" title="Taken on an earlier or sibling pod of this Deployment">
+												<span class="origin-chip" title="Taken on an earlier or sibling pod of this service">
 													from pod/{ n.ResourceName }
 												</span>
-											} else {
-												<span class="origin-chip">on deployment</span>
 											}
 										</div>
 										<span class="note-time">{ formatTimestamp(n.UpdatedAt) }</span>
 									</div>
+									if n.SupportMessage != "" {
+										<div class="support-callout">
+											<strong>📣 IT Support Summary:</strong> { n.SupportMessage }
+										</div>
+									}
 									<div class="note-body">{ n.Body }</div>
 									if len(n.Tags) > 0 {
 										<div class="note-tags">
@@ -118,13 +152,15 @@ templ ResourceDrawer(data DrawerData) {
 				</section>
 			}
 
-			<!-- Read-Only Resource Metadata -->
-			<section class="drawer-section">
-				<div class="drawer-section-header">
-					<h3 class="drawer-section-title">Resource Metadata (Read-Only)</h3>
+			<!-- Read-Only Technical Details (Collapsed cleanly when in Simple Mode) -->
+			<details class="drawer-section" open?={ !data.SimpleMode }>
+				<summary class="drawer-details-summary">
+					<span class="drawer-section-title">Technical Details (Read-Only)</span>
 					<span class="ro-badge">Inspect Only</span>
-				</div>
-				<div class="kv-grid">
+				</summary>
+				<div class="kv-grid" style="margin-top: 10px;">
+					<div class="kv-key">K8s Status</div>
+					<div class="kv-val">{ data.Detail.Summary.Status }</div>
 					<div class="kv-key">Created</div>
 					<div class="kv-val">
 						{ domain.FormatAge(data.Detail.Summary.CreatedAt, data.Now) } ago ({ formatTimestamp(data.Detail.Summary.CreatedAt) })
@@ -148,10 +184,10 @@ templ ResourceDrawer(data DrawerData) {
 						</div>
 					</div>
 				}
-			</section>
+			</details>
 
 			<!-- Containers (for Pods and Deployments) -->
-			if len(data.Detail.Containers) > 0 {
+			if len(data.Detail.Containers) > 0 && !data.SimpleMode {
 				<section class="drawer-section">
 					<div class="drawer-section-header">
 						<h3 class="drawer-section-title">Containers ({ fmt.Sprintf("%d", len(data.Detail.Containers)) })</h3>
@@ -181,7 +217,13 @@ templ ResourceDrawer(data DrawerData) {
 			if len(data.Detail.ChildPods) > 0 {
 				<section class="drawer-section">
 					<div class="drawer-section-header">
-						<h3 class="drawer-section-title">Pods ({ fmt.Sprintf("%d", len(data.Detail.ChildPods)) })</h3>
+						<h3 class="drawer-section-title">
+							if data.SimpleMode {
+								Running Instances ({ fmt.Sprintf("%d", len(data.Detail.ChildPods)) })
+							} else {
+								Pods ({ fmt.Sprintf("%d", len(data.Detail.ChildPods)) })
+							}
+						</h3>
 					</div>
 					<div class="child-link-list">
 						for _, pod := range data.Detail.ChildPods {
@@ -195,7 +237,11 @@ templ ResourceDrawer(data DrawerData) {
 								<span class="mono">{ pod.Ref.Name }</span>
 								<span class={ statusClass(pod.StatusTone) }>
 									<span class={ dotClass(pod.StatusTone) }></span>
-									{ pod.Status } ({ pod.Ready })
+									if data.SimpleMode {
+										{ domain.PlainStatus(pod.Status, pod.StatusTone) }
+									} else {
+										{ pod.Status } ({ pod.Ready })
+									}
 								</span>
 							</button>
 						}
@@ -206,16 +252,60 @@ templ ResourceDrawer(data DrawerData) {
 	</aside>
 }
 
+templ ProfileEditorCard(target domain.ResourceRef, displayName, description string, saved bool) {
+	<details open?={ displayName == "" && description == "" }>
+		<summary class="drawer-details-summary">
+			<span class="drawer-section-title">
+				Friendly Name &amp; Purpose
+				if displayName != "" {
+					· <span style="color: var(--text-primary); text-transform: none; letter-spacing: 0;">{ displayName }</span>
+				}
+			</span>
+			if saved {
+				<span class="ro-badge">✓ Saved</span>
+			} else {
+				<span style="font-size: 11px; color: var(--text-muted);">Edit</span>
+			}
+		</summary>
+		if description != "" {
+			<div style="font-size: 12px; color: var(--text-secondary); margin: 6px 0 8px;">{ description }</div>
+		}
+		<form
+			class="profile-form"
+			hx-post="/ui/profile"
+			hx-target="#profile-section"
+			hx-swap="innerHTML"
+		>
+			<input type="hidden" name="kind" value={ string(target.Kind) }/>
+			<input type="hidden" name="namespace" value={ target.Namespace }/>
+			<input type="hidden" name="name" value={ target.Name }/>
+			<input
+				type="text"
+				name="display_name"
+				value={ displayName }
+				placeholder="Friendly name for IT Support (e.g. Card Payment Service)"
+				class="control-input"
+			/>
+			<input
+				type="text"
+				name="description"
+				value={ description }
+				placeholder="What does this app/area do? (1 short line)"
+				class="control-input"
+			/>
+			<div style="display: flex; justify-content: flex-end;">
+				<button type="submit" class="btn">Save Friendly Name</button>
+			</div>
+		</form>
+	</details>
+}
+
 templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes []domain.Note, defaultAuthor string, formError string) {
 	<div class="drawer-section-header">
 		<h3 class="drawer-section-title">
-			if ref.Kind == domain.KindDeployment {
-				Deployment &amp; Pod Notes ({ fmt.Sprintf("%d", len(notes)) })
-			} else {
-				Shared Team Notes ({ fmt.Sprintf("%d", len(notes)) })
-			}
+			Shared Team Notes ({ fmt.Sprintf("%d", len(notes)) })
 		</h3>
-		<span style="font-size: 11px; color: var(--text-muted);">Visible to everyone on this cluster</span>
+		<span style="font-size: 11px; color: var(--text-muted);">Visible to Ops &amp; IT Support</span>
 	</div>
 
 	if formError != "" {
@@ -243,27 +333,39 @@ templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes [
 				<option value="warning">Warning</option>
 				<option value="incident">Incident</option>
 			</select>
+			<select name="status" class="control-select" aria-label="Issue status">
+				<option value="open">Open</option>
+				<option value="investigating">Investigating</option>
+				<option value="resolved">Resolved</option>
+			</select>
 			<input
 				type="text"
 				name="author"
 				value={ defaultAuthor }
-				placeholder="Author name"
+				placeholder="Your name"
 				class="control-input"
-				style="width: 130px;"
+				style="width: 115px;"
 			/>
 			<input
 				type="text"
 				name="tags"
-				placeholder="Tags (e.g. oncall, oom)"
+				placeholder="Tags (oncall, db)"
 				class="control-input"
-				style="flex: 1; min-width: 120px;"
+				style="flex: 1; min-width: 100px;"
 			/>
 		</div>
+
+		<input
+			type="text"
+			name="support_message"
+			placeholder="📣 Optional IT Support summary (what to tell users / ETA)"
+			class="control-input"
+		/>
 
 		<textarea
 			name="body"
 			class="note-textarea"
-			placeholder="Add operational context, incident findings, or runbook steps for your team…"
+			placeholder="Add team notes, incident details, or runbook steps…"
 			required
 		></textarea>
 
@@ -271,7 +373,7 @@ templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes [
 			<label class="owner-link-toggle">
 				<input type="checkbox" name="link_owner" value="true" checked/>
 				<span>
-					Also track on parent Deployment <strong class="mono">{ ownerRef.Name }</strong> (survives pod deletion &amp; recreation)
+					Keep this note attached to <strong class="mono">{ ownerRef.Name }</strong> across restarts
 				</span>
 			</label>
 		}
@@ -287,7 +389,7 @@ templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes [
 
 	if len(notes) == 0 {
 		<div style="text-align: center; padding: 18px 10px; color: var(--text-muted); font-size: 12px;">
-			No team notes attached to this resource yet.
+			No team notes attached yet.
 		</div>
 	} else {
 		<div class="notes-stack">
@@ -295,6 +397,16 @@ templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes [
 				@NoteCard(n, ref)
 			}
 		</div>
+	}
+}
+
+templ NoteStatusPill(n domain.Note) {
+	if n.Status == domain.StatusResolved {
+		<span class="lifecycle-pill lifecycle-resolved">✓ Resolved</span>
+	} else if n.Status == domain.StatusInvestigating {
+		<span class="lifecycle-pill lifecycle-investigating">● Investigating</span>
+	} else if n.Severity == domain.SeverityIncident || n.Severity == domain.SeverityWarning {
+		<span class="lifecycle-pill lifecycle-open">● Open</span>
 	}
 }
 
@@ -308,29 +420,47 @@ templ NoteCard(n domain.Note, viewRef domain.ResourceRef) {
 				<span class="author-avatar">{ authorInitials(n.Author) }</span>
 				<span class="note-author">{ n.Author }</span>
 				<span class={ severityBadgeClass(n.Severity) }>{ string(n.Severity) }</span>
+				@NoteStatusPill(n)
 				if n.Pinned {
 					<span class="pin-tag">★ Pinned</span>
 				}
 				if viewRef.Kind == domain.KindDeployment && n.ResourceKind == domain.KindPod {
-					<span class="origin-chip" title="Origin pod where this note was created (tracked on Deployment)">
+					<span class="origin-chip" title="Origin pod where this note was created">
 						from pod/{ n.ResourceName }
-					</span>
-				}
-				if viewRef.Kind == domain.KindPod && n.OwnerName != "" {
-					<span class="origin-chip" title="Tracked on parent Deployment so it survives pod recreation">
-						↳ tracked on deploy/{ n.OwnerName }
 					</span>
 				}
 				<span class="note-time" title={ formatTimestamp(n.UpdatedAt) }>{ formatTimestamp(n.UpdatedAt) }</span>
 			</div>
 			<div class="note-actions">
+				if n.Status == domain.StatusResolved {
+					<button
+						type="button"
+						class="btn btn-ghost"
+						hx-post={ noteStatusURL(n.ID, domain.StatusOpen, viewRef) }
+						hx-target="#notes-section"
+						hx-swap="innerHTML"
+						title="Reopen this issue"
+					>
+						↺ Reopen
+					</button>
+				} else if n.Severity == domain.SeverityIncident || n.Severity == domain.SeverityWarning {
+					<button
+						type="button"
+						class="btn btn-ghost btn-resolve"
+						hx-post={ noteStatusURL(n.ID, domain.StatusResolved, viewRef) }
+						hx-target="#notes-section"
+						hx-swap="innerHTML"
+						title="Mark issue as resolved (clears red/amber alerts)"
+					>
+						✓ Resolve
+					</button>
+				}
 				<button
 					type="button"
 					class="btn btn-ghost"
 					hx-post={ noteActionURL(n.ID, "pin", viewRef) }
 					hx-target="#notes-section"
 					hx-swap="innerHTML"
-					title="Toggle pin"
 				>
 					if n.Pinned {
 						Unpin
@@ -359,6 +489,11 @@ templ NoteCard(n domain.Note, viewRef domain.ResourceRef) {
 				</button>
 			</div>
 		</div>
+		if n.SupportMessage != "" {
+			<div class="support-callout">
+				<strong>📣 IT Support Summary:</strong> { n.SupportMessage }
+			</div>
+		}
 		<div class="note-body">{ n.Body }</div>
 		if len(n.Tags) > 0 {
 			<div class="note-tags">
@@ -384,6 +519,11 @@ templ NoteEditForm(n domain.Note, viewRef domain.ResourceRef) {
 					<option value={ string(sev) } selected?={ n.Severity == sev }>{ strings.Title(string(sev)) }</option>
 				}
 			</select>
+			<select name="status" class="control-select">
+				for _, st := range domain.AllNoteStatuses() {
+					<option value={ string(st) } selected?={ n.Status == st }>{ strings.Title(string(st)) }</option>
+				}
+			</select>
 			<input
 				type="text"
 				name="tags"
@@ -393,6 +533,13 @@ templ NoteEditForm(n domain.Note, viewRef domain.ResourceRef) {
 				style="flex: 1;"
 			/>
 		</div>
+		<input
+			type="text"
+			name="support_message"
+			value={ n.SupportMessage }
+			placeholder="📣 Optional IT Support summary (what to tell users / ETA)"
+			class="control-input"
+		/>
 		<textarea name="body" class="note-textarea" required>{ n.Body }</textarea>
 		<div class="note-form-footer">
 			<label class="checkbox-label">
@@ -415,6 +562,22 @@ templ NoteEditForm(n domain.Note, viewRef domain.ResourceRef) {
 	</form>
 }
 
+func drawerKindLabel(spec domain.KindSpec, simpleMode bool) string {
+	if !simpleMode {
+		return spec.Singular
+	}
+	switch spec.Kind {
+	case domain.KindNamespace:
+		return "System / Area"
+	case domain.KindDeployment:
+		return "Application"
+	case domain.KindPod:
+		return "Service Instance"
+	default:
+		return spec.Singular
+	}
+}
+
 func noteActionURL(id int64, suffix string, viewRef domain.ResourceRef) string {
 	base := fmt.Sprintf("/ui/notes/%d", id)
 	if suffix != "" {
@@ -432,8 +595,24 @@ func noteActionURL(id int64, suffix string, viewRef domain.ResourceRef) string {
 	return base + "?" + q.Encode()
 }
 
+func noteStatusURL(id int64, status domain.NoteStatus, viewRef domain.ResourceRef) string {
+	q := url.Values{}
+	q.Set("status", string(status))
+	if viewRef.Kind != "" && viewRef.Name != "" {
+		q.Set("view_kind", string(viewRef.Kind))
+		if viewRef.Namespace != "" {
+			q.Set("view_ns", viewRef.Namespace)
+		}
+		q.Set("view_name", viewRef.Name)
+	}
+	return fmt.Sprintf("/ui/notes/%d/status?%s", id, q.Encode())
+}
+
 func noteCardClass(n domain.Note) string {
 	cls := "note-card"
+	if n.Status == domain.StatusResolved {
+		return cls + " note-resolved"
+	}
 	if n.Severity == domain.SeverityIncident {
 		cls += " sev-incident"
 	} else if n.Severity == domain.SeverityWarning {

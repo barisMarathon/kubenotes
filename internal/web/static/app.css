@@ -581,6 +581,69 @@ a:hover {
   accent-color: var(--accent);
 }
 
+.drawer-details-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  list-style: none;
+}
+
+.drawer-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.support-callout {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(245, 166, 35, 0.12);
+  border: 1px solid rgba(245, 166, 35, 0.32);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.lifecycle-pill {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.lifecycle-open {
+  background: var(--error-soft);
+  color: #fca5a5;
+}
+
+.lifecycle-investigating {
+  background: var(--warn-soft);
+  color: #fcd34d;
+}
+
+.lifecycle-resolved {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.note-card.note-resolved {
+  opacity: 0.72;
+  border-left: 3px solid var(--ok);
+}
+
+.btn-resolve:hover {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
 .empty-state {
   padding: 42px 20px;
   text-align: center;

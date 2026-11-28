@@ -108,7 +108,7 @@ func TestHTMXResourceWorkflow(t *testing.T) {
 		t.Fatalf("GET pod drawer status = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "Workload History") || !strings.Contains(body, "Always verify webhook queue") {
+	if (!strings.Contains(body, "Service History") && !strings.Contains(body, "Workload History")) || !strings.Contains(body, "Always verify webhook queue") {
 		t.Fatalf("expected inherited deployment note in pod drawer")
 	}
 }

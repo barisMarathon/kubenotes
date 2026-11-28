@@ -1,0 +1,743 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+)
+
+// ActiveIssue represents either an open/investigating Incident/Warning note or a live unhealthy pod.
+type ActiveIssue struct {
+	Ref       domain.ResourceRef
+	Namespace string
+	Title     string
+	Badge     string
+	Tone      string // error, warn
+	Message   string
+	Author    string
+	FromNote  bool
+}
+
+// NamespaceNode represents a Namespace orb floating on the Cluster Map and its direct Pods inside.
+type NamespaceNode struct {
+	Resource            domain.ResourceSummary
+	Palette             string
+	SizePx              int
+	Pods                []domain.ResourceSummary
+	TotalPods           int
+	UnhealthyPods       int
+	TotalNotes          int
+	ActiveAlertSeverity domain.Severity
+}
+
+// MapStageData drives the Agar.io-style interactive Bubble Map stage.
+type MapStageData struct {
+	Namespaces         []NamespaceNode
+	DropdownNamespaces []string
+	FocusedNS          *NamespaceNode
+	ActiveIssues       []ActiveIssue
+	SelectedNS         string
+	ShowSystem         bool
+	HiddenSystemCount  int
+	SimpleMode         bool
+	SearchQuery        string
+	Now                time.Time
+}
+
+// MapPageData wraps the full Main View page with shell chrome.
+type MapPageData struct {
+	Shell ShellData
+	Stage MapStageData
+}
+
+templ MapPage(data MapPageData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>Cluster Status Map — KubeNotes</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href="/static/map.css"/>
+			<script src="/static/htmx.min.js"></script>
+			<script src="/static/map.js" defer></script>
+		</head>
+		<body class="map-body">
+			<div class="map-shell">
+				<!-- Floating Agar.io HUD Topbar -->
+				<header class="map-hud">
+					<div class="hud-left">
+						<a href="/map" class="hud-brand" title="Back to Cluster Map">
+							<span class="brand-logo">KN</span>
+							<span>
+								<span class="brand-title">KubeNotes</span>
+								<span class="hud-cluster-sub">
+									if data.Shell.Cluster.Connected {
+										<span class="dot dot-ok"></span>
+									} else {
+										<span class="dot dot-error"></span>
+									}
+									{ data.Shell.Cluster.Name }
+								</span>
+							</span>
+						</a>
+						<span class="ro-badge" title="Strictly Read-Only — cannot modify or restart anything">RO</span>
+
+						<nav class="hud-view-tabs" aria-label="Views">
+							<a href={ templ.SafeURL(mapURL(data.Stage.SelectedNS, data.Stage.ShowSystem, data.Stage.SimpleMode, "")) } class="hud-tab active">
+								◉ Map
+							</a>
+							<a href={ templ.SafeURL(resourceNavURL(domain.KindDeployment, data.Stage.SelectedNS)) } class="hud-tab">
+								☰ Table
+							</a>
+							<a href={ templ.SafeURL(notesNavURL(data.Stage.SelectedNS)) } class="hud-tab">
+								✎ All Notes
+								<span class="hud-tab-count">{ fmt.Sprintf("%d", data.Shell.TotalNotes) }</span>
+							</a>
+						</nav>
+					</div>
+
+					<div class="hud-right">
+						<form
+							id="map-filter-form"
+							class="hud-controls"
+							hx-get="/ui/map"
+							hx-target="#bubble-stage"
+							hx-swap="innerHTML"
+							hx-indicator="#map-loading"
+							hx-trigger="change, submit, notesChanged from:body"
+						>
+							<input type="hidden" id="map-state-sys" name="sys" value={ sysParam(data.Stage.ShowSystem) }/>
+							<input type="hidden" id="map-state-mode" name="mode" value={ modeParam(data.Stage.SimpleMode) }/>
+
+							<select
+								id="ns-jump-select"
+								name="ns"
+								class="hud-select"
+								aria-label="Jump to system or namespace"
+							>
+								<option value="" selected?={ data.Stage.SelectedNS == "" }>
+									if data.Stage.SimpleMode {
+										🌐 All Systems
+									} else {
+										🌐 All Namespaces
+									}
+								</option>
+								for _, ns := range data.Shell.Namespaces {
+									if data.Stage.ShowSystem || !domain.IsSystemNamespace(ns) || data.Stage.SelectedNS == ns {
+										<option value={ ns } selected?={ data.Stage.SelectedNS == ns }>
+											◎ { ns }
+										</option>
+									}
+								}
+							</select>
+
+							<input
+								type="search"
+								name="q"
+								value={ data.Stage.SearchQuery }
+								placeholder="Search app, area, status…"
+								class="hud-input"
+								hx-get="/ui/map"
+								hx-target="#bubble-stage"
+								hx-include="#map-filter-form"
+								hx-trigger="keyup changed delay:200ms, search"
+								hx-indicator="#map-loading"
+							/>
+							<button type="submit" class="btn" title="Refresh cluster status">↻</button>
+						</form>
+
+						<form
+							class="author-box"
+							hx-post="/ui/author"
+							hx-swap="none"
+							hx-trigger="change delay:300ms"
+						>
+							<label for="map-author">Name</label>
+							<input
+								id="map-author"
+								name="author"
+								type="text"
+								value={ data.Shell.Author }
+								placeholder="your-name"
+								class="author-input"
+							/>
+						</form>
+						<span id="map-loading" class="htmx-indicator">Syncing…</span>
+					</div>
+				</header>
+
+				<!-- Infinite Pannable & Zoomable Agar.io Canvas -->
+				<main class="map-canvas">
+					if data.Shell.ErrorMessage != "" {
+						<div class="alert-banner map-error-banner">{ data.Shell.ErrorMessage }</div>
+					}
+					<div id="bubble-stage" class="bubble-stage">
+						@MapStage(data.Stage)
+					</div>
+
+					<!-- Google-Earth-Style Floating Zoom & Layout Controls -->
+					<div class="map-zoom-hud" aria-label="Map zoom and layout controls">
+						<button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in (+)">+</button>
+						<span class="zoom-readout" id="zoom-readout" title="Current zoom level">100%</span>
+						<button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out (-)">−</button>
+						<div class="zoom-divider"></div>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-zoom-fit" title="Fit all circles to screen (0)">⌖ Fit</button>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-layout-reset" title="Reset manually dragged circle positions">↺ Reset</button>
+					</div>
+
+					<!-- Compact Visual Legend -->
+					<div class="map-legend" aria-label="Map legend">
+						<span class="legend-item">✋ Drag map to pan</span>
+						<span class="legend-item">🔍 Scroll to zoom</span>
+						<span class="legend-item"><span class="dot dot-ok"></span> Healthy</span>
+						<span class="legend-item"><span class="dot dot-warn"></span> Starting / Warning</span>
+						<span class="legend-item"><span class="dot dot-error"></span> Issue / Incident</span>
+						<span class="legend-item"><span class="legend-note-icon">✎</span> Team Notes</span>
+					</div>
+				</main>
+			</div>
+
+			<div id="inspector-drawer" class="drawer-container"></div>
+			<script>
+				document.addEventListener("keydown", function (e) {
+					if (e.key === "Escape") {
+						const drawer = document.getElementById("inspector-drawer");
+						if (drawer) drawer.innerHTML = "";
+					}
+				});
+				document.body.addEventListener("mapStateChanged", function (e) {
+					if (!e.detail) return;
+					const sel = document.getElementById("ns-jump-select");
+					const sys = document.getElementById("map-state-sys");
+					const mode = document.getElementById("map-state-mode");
+					if (sel && typeof e.detail.ns === "string") sel.value = e.detail.ns;
+					if (sys && typeof e.detail.sys === "string") sys.value = e.detail.sys;
+					if (mode && typeof e.detail.mode === "string") mode.value = e.detail.mode;
+				});
+			</script>
+		</body>
+	</html>
+}
+
+templ MapStage(stage MapStageData) {
+	<!-- Pinned Glass Breadcrumb, Mode Toggle, System Filter & Reset Bar -->
+	<div class="stage-bar">
+		<div class="stage-breadcrumbs">
+			<button
+				type="button"
+				class={ "crumb-btn", templ.KV("active", stage.FocusedNS == nil) }
+				hx-get={ mapUIURL("", stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
+				hx-target="#bubble-stage"
+				hx-swap="innerHTML"
+			>
+				if stage.SimpleMode {
+					🌐 All Systems ({ fmt.Sprintf("%d", len(stage.Namespaces)) })
+				} else {
+					🌐 Cluster ({ fmt.Sprintf("%d", len(stage.Namespaces)) } ns)
+				}
+			</button>
+			if stage.FocusedNS != nil {
+				<span class="crumb-sep">›</span>
+				<span class="crumb-current">
+					◎ { namespaceTitle(stage.FocusedNS.Resource, stage.SimpleMode) }
+				</span>
+			}
+		</div>
+
+		<div class="stage-actions">
+			<!-- Plain-English Support Mode vs K8s Mode toggle -->
+			<div class="mode-toggle" role="group" aria-label="Language mode">
+				<button
+					type="button"
+					class={ "mode-pill", templ.KV("active", stage.SimpleMode) }
+					hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, true, stage.SearchQuery) }
+					hx-target="#bubble-stage"
+					hx-swap="innerHTML"
+					title="Plain-English labels for IT Support & beginners"
+				>
+					Simple
+				</button>
+				<button
+					type="button"
+					class={ "mode-pill", templ.KV("active", !stage.SimpleMode) }
+					hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, false, stage.SearchQuery) }
+					hx-target="#bubble-stage"
+					hx-swap="innerHTML"
+					title="Technical Kubernetes terminology"
+				>
+					K8s
+				</button>
+			</div>
+
+			<!-- Hide/Show Internal System Namespaces toggle -->
+			if stage.HiddenSystemCount > 0 {
+				<button
+					type="button"
+					class={ "btn", templ.KV("btn-active-toggle", stage.ShowSystem) }
+					hx-get={ mapUIURL(stage.SelectedNS, !stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
+					hx-target="#bubble-stage"
+					hx-swap="innerHTML"
+					title="Show or hide internal Kubernetes system namespaces (kube-system, etc.)"
+				>
+					if stage.ShowSystem {
+						⚙ System: Shown
+					} else {
+						⚙ System ({ fmt.Sprintf("%d", stage.HiddenSystemCount) } hidden)
+					}
+				</button>
+			}
+
+			<button
+				type="button"
+				class="btn"
+				id="btn-stage-reset"
+				onclick="window.KubeNotesMap && window.KubeNotesMap.resetLayout()"
+				title="Reset all circles and zoom back to default layout"
+			>
+				↺ Reset View
+			</button>
+
+			if stage.FocusedNS != nil {
+				<button
+					type="button"
+					class="btn btn-primary"
+					hx-get={ drawerURL(stage.FocusedNS.Resource.Ref) }
+					hx-target="#inspector-drawer"
+					hx-swap="innerHTML"
+				>
+					if stage.SimpleMode {
+						✎ System Notes
+					} else {
+						✎ Namespace Notes
+					}
+					if stage.FocusedNS.Resource.NoteCount > 0 {
+						({ fmt.Sprintf("%d", stage.FocusedNS.Resource.NoteCount) })
+					}
+				</button>
+			}
+		</div>
+	</div>
+
+	<!-- Active Issues Triage Strip (Instant Status Board for IT Support & Ops) -->
+	@ActiveIssuesStrip(stage.ActiveIssues, stage.SimpleMode)
+
+	<!-- Pannable & Zoomable Infinite Map Viewport -->
+	<div id="map-viewport" class="map-viewport" data-map-scope={ mapScopeKey(stage) }>
+		<div id="map-world" class="map-world">
+			<svg id="map-connectors" class="map-connectors" aria-hidden="true"></svg>
+			<div id="map-content" class="map-content">
+				if stage.FocusedNS != nil {
+					@NamespacePodsView(*stage.FocusedNS, stage)
+				} else {
+					@ClusterOrbsView(stage)
+				}
+			</div>
+		</div>
+	</div>
+}
+
+templ ActiveIssuesStrip(issues []ActiveIssue, simpleMode bool) {
+	if len(issues) == 0 {
+		<div class="issues-strip issues-strip-ok" id="active-issues-strip">
+			<span class="dot dot-ok"></span>
+			<strong>All Systems Healthy</strong>
+			<span class="issues-strip-sub">No active incidents, warnings, or failing services detected.</span>
+		</div>
+	} else {
+		<div class="issues-strip issues-strip-alert" id="active-issues-strip">
+			<div class="issues-strip-label">
+				<span class="dot dot-error"></span>
+				<strong>
+					{ fmt.Sprintf("%d", len(issues)) } Active
+					if len(issues) == 1 {
+						Issue
+					} else {
+						Issues
+					}
+				</strong>
+			</div>
+			<div class="issues-pills-scroll">
+				for _, iss := range issues {
+					<button
+						type="button"
+						class={ "issue-chip issue-chip-" + iss.Tone }
+						hx-get={ drawerURL(iss.Ref) }
+						hx-target="#inspector-drawer"
+						hx-swap="innerHTML"
+						title="Click to open full details and team updates"
+					>
+						<span class="issue-chip-badge">{ iss.Badge }</span>
+						<span class="issue-chip-title">{ iss.Title }</span>
+						<span class="issue-chip-ns">({ iss.Namespace })</span>
+						<span class="issue-chip-msg">— { iss.Message }</span>
+					</button>
+				}
+			</div>
+		</div>
+	}
+}
+
+templ ClusterOrbsView(stage MapStageData) {
+	if len(stage.Namespaces) == 0 {
+		<div class="map-empty">
+			<h3>No matching systems found</h3>
+			<p>Clear your search filter or click <strong>⚙ System</strong> to view internal cluster namespaces.</p>
+		</div>
+	} else {
+		<!-- Namespaces float freely on the infinite Agar.io map (no enclosing rectangle!) -->
+		<div class="orbs-arena cluster-arena">
+			for idx, ns := range stage.Namespaces {
+				<div
+					class={ orbWrapperClass(ns.Palette, ns.ActiveAlertSeverity, idx) }
+					data-drag-id={ fmt.Sprintf("ns:%s", ns.Resource.Ref.Name) }
+					style={ fmt.Sprintf("--orb-size: %dpx; --float-delay: -%.1fs;", ns.SizePx, float64(idx%6)*0.7) }
+				>
+					<div
+						class="orb orb-namespace"
+						role="button"
+						tabindex="0"
+						hx-get={ mapUIURL(ns.Resource.Ref.Name, stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+						title={ namespaceTooltip(ns, stage.SimpleMode) }
+					>
+						if stage.SimpleMode {
+							<span class="orb-kind">SYSTEM</span>
+						} else {
+							<span class="orb-kind">NAMESPACE</span>
+						}
+						<span class="orb-name">{ namespaceTitle(ns.Resource, stage.SimpleMode) }</span>
+						if ns.Resource.DisplayName != "" {
+							<span class="orb-sub-id">{ ns.Resource.Ref.Name }</span>
+						}
+						<span class="orb-stats">
+							if ns.UnhealthyPods > 0 {
+								<span class="dot dot-error"></span>
+								<span>{ fmt.Sprintf("%d issue(s) · %d running", ns.UnhealthyPods, ns.TotalPods) }</span>
+							} else {
+								<span class={ dotClass(ns.Resource.StatusTone) }></span>
+								if stage.SimpleMode {
+									<span>{ fmt.Sprintf("%d service(s)", ns.TotalPods) }</span>
+								} else {
+									<span>{ fmt.Sprintf("%d pod(s)", ns.TotalPods) }</span>
+								}
+							}
+						</span>
+						if ns.TotalNotes > 0 {
+							<span class="orb-sub-notes">
+								{ fmt.Sprintf("%d team note(s)", ns.TotalNotes) }
+							</span>
+						} else {
+							<span class="orb-cta">Open →</span>
+						}
+					</div>
+
+					<!-- Dedicated Floating Add/View Note Icon on Bubble Rim -->
+					<button
+						type="button"
+						class={ orbNoteBtnClass(ns.Resource.ActiveAlertSeverity, ns.Resource.HighestSeverity, ns.Resource.NoteCount, ns.ActiveAlertSeverity, ns.TotalNotes) }
+						hx-get={ drawerURL(ns.Resource.Ref) }
+						hx-target="#inspector-drawer"
+						hx-swap="innerHTML"
+						onclick="event.stopPropagation()"
+						title={ fmt.Sprintf("View or add team notes on %s", namespaceTitle(ns.Resource, stage.SimpleMode)) }
+					>
+						<span class="orb-note-glyph">✎</span>
+						if ns.Resource.NoteCount > 0 {
+							<span>{ fmt.Sprintf("%d", ns.Resource.NoteCount) }</span>
+						}
+					</button>
+
+					<!-- Orbiting Preview Dots representing live instances inside -->
+					if ns.TotalPods > 0 {
+						<div class="orb-satellites" aria-hidden="true">
+							for dIdx := range miniOrbitCount(ns.TotalPods) {
+								<span
+									class="sat-dot"
+									style={ fmt.Sprintf("--sat-angle: %ddeg;", dIdx*42+140) }
+								></span>
+							}
+						</div>
+					}
+				</div>
+			}
+		</div>
+	}
+}
+
+templ NamespacePodsView(ns NamespaceNode, stage MapStageData) {
+	<!-- Bounded Namespace Rectangle: Pods stay strictly contained inside these walls! -->
+	<div class={ "ns-membrane " + ns.Palette } data-bounds-box="true">
+		<div class="ns-membrane-header" data-bounds-header="true">
+			<div class="ns-membrane-title">
+				<span class={ "legend-orb-dot " + ns.Palette }></span>
+				<div>
+					<h2>{ namespaceTitle(ns.Resource, stage.SimpleMode) }</h2>
+					if ns.Resource.Description != "" {
+						<div class="ns-membrane-desc">{ ns.Resource.Description }</div>
+					}
+				</div>
+				<span class={ statusClass(ns.Resource.StatusTone) }>
+					<span class={ dotClass(ns.Resource.StatusTone) }></span>
+					if stage.SimpleMode {
+						{ domain.PlainStatus(ns.Resource.Status, ns.Resource.StatusTone) }
+					} else {
+						{ ns.Resource.Status }
+					}
+				</span>
+				<span class="ns-summary-chip">
+					if stage.SimpleMode {
+						{ fmt.Sprintf("%d Service Instance(s)", len(ns.Pods)) }
+					} else {
+						{ fmt.Sprintf("%d Pod(s)", len(ns.Pods)) }
+					}
+				</span>
+			</div>
+			<span class="stage-hint">
+				Click any circle to inspect status &amp; team notes · Drag circles inside this box to arrange
+			</span>
+		</div>
+
+		if len(ns.Pods) == 0 {
+			<div class="map-empty">
+				<h3>No running instances in { namespaceTitle(ns.Resource, stage.SimpleMode) }</h3>
+				<p>You can still attach shared notes to this area using the <strong>✎ Notes</strong> button above.</p>
+			</div>
+		} else {
+			<div class="pods-arena">
+				for pIdx, pod := range ns.Pods {
+					@PodOrb(pod, ns.Palette, stage.SimpleMode, pIdx)
+				}
+			</div>
+		}
+	</div>
+}
+
+templ PodOrb(pod domain.ResourceSummary, palette string, simpleMode bool, idx int) {
+	<div
+		class={ orbWrapperClass(palette, podAlertSeverity(pod), idx) }
+		data-drag-id={ fmt.Sprintf("pod:%s/%s", pod.Ref.Namespace, pod.Ref.Name) }
+		data-palette={ palette }
+		style={ fmt.Sprintf("--orb-size: 146px; --float-delay: -%.1fs;", float64((idx+2)%6)*0.55) }
+	>
+		<div
+			class="orb orb-pod"
+			role="button"
+			tabindex="0"
+			hx-get={ drawerURL(pod.Ref) }
+			hx-target="#inspector-drawer"
+			hx-swap="innerHTML"
+			title={ podTooltip(pod, simpleMode) }
+		>
+			if simpleMode {
+				<span class="orb-kind">APP</span>
+			} else {
+				<span class="orb-kind">POD</span>
+			}
+			<span class="orb-name">{ podTitle(pod, simpleMode) }</span>
+			if simpleMode && podSuffix(pod.Ref.Name) != "" {
+				<span class="orb-sub-id">#{ podSuffix(pod.Ref.Name) }</span>
+			}
+			<span class="orb-stats">
+				<span class={ dotClass(pod.StatusTone) }></span>
+				if simpleMode {
+					{ domain.PlainStatus(pod.Status, pod.StatusTone) }
+				} else {
+					{ pod.Status } ({ pod.Ready })
+				}
+			</span>
+			if !simpleMode && pod.Restarts > 0 {
+				<span class="orb-sub-id">{ fmt.Sprintf("%d restarts", pod.Restarts) }</span>
+			}
+		</div>
+
+		<!-- Floating Note Icon for Pod (shows direct notes or inherited Deployment count!) -->
+		<button
+			type="button"
+			class={ podNoteBtnClass(pod) }
+			hx-get={ drawerURL(pod.Ref) }
+			hx-target="#inspector-drawer"
+			hx-swap="innerHTML"
+			onclick="event.stopPropagation()"
+			title={ fmt.Sprintf("View or add notes for %s", podTitle(pod, simpleMode)) }
+		>
+			<span class="orb-note-glyph">✎</span>
+			if pod.NoteCount > 0 {
+				<span>{ fmt.Sprintf("%d", pod.NoteCount) }</span>
+			} else if pod.WorkloadNoteCount > 0 {
+				<span>{ fmt.Sprintf("%d", pod.WorkloadNoteCount) }</span>
+			}
+		</button>
+	</div>
+}
+
+func mapScopeKey(stage MapStageData) string {
+	if stage.FocusedNS != nil {
+		return "ns:" + stage.FocusedNS.Resource.Ref.Name
+	}
+	return "cluster"
+}
+
+func mapURL(ns string, showSys bool, simpleMode bool, q string) string {
+	return buildMapPath("/map", ns, showSys, simpleMode, q)
+}
+
+func mapUIURL(ns string, showSys bool, simpleMode bool, q string) string {
+	return buildMapPath("/ui/map", ns, showSys, simpleMode, q)
+}
+
+func buildMapPath(base, ns string, showSys bool, simpleMode bool, q string) string {
+	v := url.Values{}
+	if ns != "" {
+		v.Set("ns", ns)
+	}
+	if showSys {
+		v.Set("sys", "1")
+	}
+	if !simpleMode {
+		v.Set("mode", "k8s")
+	} else {
+		v.Set("mode", "simple")
+	}
+	if strings.TrimSpace(q) != "" {
+		v.Set("q", strings.TrimSpace(q))
+	}
+	if enc := v.Encode(); enc != "" {
+		return base + "?" + enc
+	}
+	return base
+}
+
+func namespaceTitle(ns domain.ResourceSummary, simpleMode bool) string {
+	if ns.DisplayName != "" {
+		return ns.DisplayName
+	}
+	return ns.Ref.Name
+}
+
+func namespaceTooltip(ns NamespaceNode, simpleMode bool) string {
+	title := namespaceTitle(ns.Resource, simpleMode)
+	if ns.Resource.Description != "" {
+		return fmt.Sprintf("%s — %s (Click to open)", title, ns.Resource.Description)
+	}
+	return fmt.Sprintf("Click to open %s (%d running)", title, ns.TotalPods)
+}
+
+func podTitle(pod domain.ResourceSummary, simpleMode bool) string {
+	if pod.DisplayName != "" {
+		return pod.DisplayName
+	}
+	if simpleMode && pod.OwnerRef != nil {
+		return pod.OwnerRef.Name
+	}
+	return shortPodLabel(pod.Ref.Name)
+}
+
+func podTooltip(pod domain.ResourceSummary, simpleMode bool) string {
+	st := pod.Status
+	if simpleMode {
+		st = domain.PlainStatus(pod.Status, pod.StatusTone)
+	}
+	if pod.Description != "" {
+		return fmt.Sprintf("%s (%s) — %s", podTitle(pod, simpleMode), st, pod.Description)
+	}
+	return fmt.Sprintf("%s [%s] — %s · Click for notes or drag inside rectangle", podTitle(pod, simpleMode), pod.Ref.Name, st)
+}
+
+func podSuffix(name string) string {
+	parts := strings.Split(name, "-")
+	if len(parts) >= 3 {
+		return parts[len(parts)-1]
+	}
+	return ""
+}
+
+func orbWrapperClass(palette string, alertSev domain.Severity, idx int) string {
+	cls := "orb-wrap " + palette
+	if alertSev == domain.SeverityIncident {
+		cls += " orb-alert-incident"
+	} else if alertSev == domain.SeverityWarning {
+		cls += " orb-alert-warning"
+	}
+	return cls
+}
+
+func orbNoteBtnClass(activeSev, highestSev domain.Severity, directCount int, subtreeAlert domain.Severity, subtreeCount int) string {
+	if directCount > 0 {
+		sev := activeSev
+		if sev == "" {
+			sev = highestSev
+		}
+		return "orb-note-btn orb-note-" + string(sev)
+	}
+	if subtreeCount > 0 && subtreeAlert != "" {
+		return "orb-note-btn orb-note-subtle orb-note-" + string(subtreeAlert)
+	}
+	return "orb-note-btn orb-note-add"
+}
+
+func podNoteBtnClass(pod domain.ResourceSummary) string {
+	if pod.NoteCount > 0 {
+		sev := pod.ActiveAlertSeverity
+		if sev == "" {
+			sev = pod.HighestSeverity
+		}
+		return "orb-note-btn orb-note-" + string(sev)
+	}
+	if pod.WorkloadNoteCount > 0 {
+		sev := pod.WorkloadAlertSeverity
+		if sev == "" {
+			sev = pod.WorkloadHighestSeverity
+		}
+		return "orb-note-btn orb-note-inherited orb-note-" + string(sev)
+	}
+	return "orb-note-btn orb-note-add"
+}
+
+func podAlertSeverity(pod domain.ResourceSummary) domain.Severity {
+	if pod.StatusTone == "error" {
+		return domain.SeverityIncident
+	}
+	if pod.ActiveAlertSeverity != "" {
+		return pod.ActiveAlertSeverity
+	}
+	if pod.WorkloadAlertSeverity != "" {
+		return pod.WorkloadAlertSeverity
+	}
+	if pod.StatusTone == "warn" {
+		return domain.SeverityWarning
+	}
+	return ""
+}
+
+func shortPodLabel(name string) string {
+	if len(name) <= 18 {
+		return name
+	}
+	return name[:10] + "…" + name[len(name)-6:]
+}
+
+func miniOrbitCount(n int) int {
+	if n > 6 {
+		return 6
+	}
+	return n
+}
+
+func sysParam(show bool) string {
+	if show {
+		return "1"
+	}
+	return ""
+}
+
+func modeParam(simple bool) string {
+	if simple {
+		return "simple"
+	}
+	return "k8s"
+}

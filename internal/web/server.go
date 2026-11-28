@@ -21,7 +21,10 @@ import (
 	"github.com/barisMarathon/kubenotes/internal/web/templates"
 )
 
-const authorCookieName = "kubenotes_author"
+const (
+	authorCookieName   = "kubenotes_author"
+	viewModeCookieName = "kubenotes_view_mode"
+)
 
 // Server handles both the HTMX + Templ web UI and the JSON API v1 (for future FreeLens extension/CLI).
 type Server struct {
@@ -62,12 +65,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleHealthz)
 
-	// Full-page FreeLens-inspired views.
+	// Full-page views (Main Bubble Map + FreeLens Table + Team Notes Feed).
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
+	s.mux.HandleFunc("GET /map", s.handleMapPage)
 	s.mux.HandleFunc("GET /resources/{kind}", s.handleResourcesPage)
 	s.mux.HandleFunc("GET /notes", s.handleNotesFeedPage)
 
 	// HTMX fragments.
+	s.mux.HandleFunc("GET /ui/map", s.handleMapFragment)
 	s.mux.HandleFunc("GET /ui/resources/{kind}", s.handleResourcesTableFragment)
 	s.mux.HandleFunc("GET /ui/notes-feed", s.handleNotesFeedFragment)
 	s.mux.HandleFunc("GET /ui/drawer/close", s.handleDrawerClose)
@@ -77,7 +82,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /ui/notes/{id}/card", s.handleNoteCardUI)
 	s.mux.HandleFunc("PUT /ui/notes/{id}", s.handleUpdateNoteUI)
 	s.mux.HandleFunc("POST /ui/notes/{id}/pin", s.handleTogglePinUI)
+	s.mux.HandleFunc("POST /ui/notes/{id}/status", s.handleSetNoteStatusUI)
 	s.mux.HandleFunc("DELETE /ui/notes/{id}", s.handleDeleteNoteUI)
+	s.mux.HandleFunc("POST /ui/profile", s.handleUpsertProfileUI)
 	s.mux.HandleFunc("POST /ui/author", s.handleSetAuthorCookie)
 
 	// Versioned JSON API (read-only K8s + team notes CRUD — ready for future FreeLens extension).
@@ -98,7 +105,84 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/resources/deployments", http.StatusFound)
+	http.Redirect(w, r, "/map", http.StatusFound)
+}
+
+func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	showSystem := r.URL.Query().Get("sys") == "1"
+	simpleMode := readSimpleMode(r, w)
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	shell := s.buildShellData(ctx, r, "map", selectedNS, query)
+	stage, err := s.buildMapView(ctx, selectedNS, showSystem, simpleMode, query)
+	if err != nil {
+		s.logger.Error("build bubble map failed", "err", err)
+		shell.ErrorMessage = fmt.Sprintf("Failed to read cluster topology: %v", err)
+	}
+	stage.Now = time.Now().UTC()
+
+	renderTempl(w, r, http.StatusOK, templates.MapPage(templates.MapPageData{
+		Shell: shell,
+		Stage: stage,
+	}))
+}
+
+func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
+	showSystem := r.URL.Query().Get("sys") == "1"
+	simpleMode := readSimpleMode(r, w)
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	stage, err := s.buildMapView(ctx, selectedNS, showSystem, simpleMode, query)
+	if err != nil {
+		s.logger.Error("build bubble map fragment failed", "err", err)
+		http.Error(w, fmt.Sprintf("Failed to read cluster topology: %v", err), http.StatusBadGateway)
+		return
+	}
+	stage.Now = time.Now().UTC()
+
+	if r.Header.Get("HX-Request") == "true" {
+		q := url.Values{}
+		if selectedNS != "" {
+			q.Set("ns", selectedNS)
+		}
+		if showSystem {
+			q.Set("sys", "1")
+		}
+		if !simpleMode {
+			q.Set("mode", "k8s")
+		}
+		if query != "" {
+			q.Set("q", query)
+		}
+		pushURL := "/map"
+		if enc := q.Encode(); enc != "" {
+			pushURL += "?" + enc
+		}
+		w.Header().Set("HX-Replace-Url", pushURL)
+
+		modeStr := "simple"
+		if !simpleMode {
+			modeStr = "k8s"
+		}
+		sysStr := ""
+		if showSystem {
+			sysStr = "1"
+		}
+		triggerPayload, _ := json.Marshal(map[string]any{
+			"mapStateChanged": map[string]string{
+				"ns":   selectedNS,
+				"sys":  sysStr,
+				"mode": modeStr,
+			},
+		})
+		w.Header().Set("HX-Trigger", string(triggerPayload))
+	}
+
+	renderTempl(w, r, http.StatusOK, templates.MapStage(stage))
 }
 
 func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
@@ -279,12 +363,28 @@ func (s *Server) handleResourceDrawer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Resolve friendly profile (for Pods owned by a Deployment, prefer the Deployment's profile so it survives restarts!).
+	profileTarget := ref
+	if detail.Summary.OwnerRef != nil {
+		profileTarget = *detail.Summary.OwnerRef
+	}
+	profile, _ := s.notes.GetProfile(ctx, profileTarget)
+	if profile.DisplayName == "" && profileTarget != ref {
+		if directProf, pErr := s.notes.GetProfile(ctx, ref); pErr == nil {
+			profile = directProf
+		}
+	}
+	detail.Summary.DisplayName = profile.DisplayName
+	detail.Summary.Description = profile.Description
+
 	data := templates.DrawerData{
 		Detail:         detail,
 		KindSpec:       spec,
+		ProfileTarget:  profileTarget,
 		Notes:          notes,
 		InheritedNotes: inherited,
 		DefaultAuthor:  readAuthorCookie(r),
+		SimpleMode:     readSimpleMode(r, nil),
 		Now:            time.Now().UTC(),
 	}
 	renderTempl(w, r, http.StatusOK, templates.ResourceDrawer(data))
@@ -333,13 +433,15 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 	setAuthorCookie(w, author)
 
 	_, createErr := s.notes.Create(r.Context(), domain.CreateNoteInput{
-		Ref:      ref,
-		OwnerRef: linkedOwner,
-		Author:   author,
-		Severity: domain.ParseSeverity(r.FormValue("severity")),
-		Pinned:   r.FormValue("pinned") == "true" || r.FormValue("pinned") == "on",
-		Tags:     domain.ParseTags(r.FormValue("tags")),
-		Body:     r.FormValue("body"),
+		Ref:            ref,
+		OwnerRef:       linkedOwner,
+		Author:         author,
+		Severity:       domain.ParseSeverity(r.FormValue("severity")),
+		Status:         domain.ParseNoteStatus(r.FormValue("status")),
+		SupportMessage: r.FormValue("support_message"),
+		Pinned:         r.FormValue("pinned") == "true" || r.FormValue("pinned") == "on",
+		Tags:           domain.ParseTags(r.FormValue("tags")),
+		Body:           r.FormValue("body"),
 	})
 
 	notes := s.listNotesForView(r.Context(), ref)
@@ -400,10 +502,12 @@ func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
 	}
 	pinned := r.FormValue("pinned") == "true" || r.FormValue("pinned") == "on"
 	updated, err := s.notes.Update(r.Context(), id, domain.UpdateNoteInput{
-		Severity: domain.ParseSeverity(r.FormValue("severity")),
-		Pinned:   &pinned,
-		Tags:     domain.ParseTags(r.FormValue("tags")),
-		Body:     r.FormValue("body"),
+		Severity:       domain.ParseSeverity(r.FormValue("severity")),
+		Status:         domain.ParseNoteStatus(r.FormValue("status")),
+		SupportMessage: r.FormValue("support_message"),
+		Pinned:         &pinned,
+		Tags:           domain.ParseTags(r.FormValue("tags")),
+		Body:           r.FormValue("body"),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -415,6 +519,61 @@ func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("HX-Trigger", "notesChanged")
 	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated, viewRefFromQuery(r, updated.Ref())))
+}
+
+func (s *Server) handleSetNoteStatusUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+	nextStatus := domain.ParseNoteStatus(r.URL.Query().Get("status"))
+	if r.FormValue("status") != "" {
+		nextStatus = domain.ParseNoteStatus(r.FormValue("status"))
+	}
+	note, err := s.notes.SetStatus(r.Context(), id, nextStatus)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "failed to update note status", http.StatusInternalServerError)
+		return
+	}
+	viewRef := viewRefFromQuery(r, note.Ref())
+	notes := s.listNotesForView(r.Context(), viewRef)
+	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
+	w.Header().Set("HX-Trigger", "notesChanged")
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, readAuthorCookie(r), ""))
+}
+
+func (s *Server) handleUpsertProfileUI(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
+	ref, err := (domain.ResourceRef{
+		Kind:      domain.ResourceKind(r.FormValue("kind")),
+		Namespace: r.FormValue("namespace"),
+		Name:      r.FormValue("name"),
+	}).Normalize()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	saved, err := s.notes.UpsertProfile(r.Context(), domain.ResourceProfile{
+		ResourceKind: ref.Kind,
+		Namespace:    ref.Namespace,
+		ResourceName: ref.Name,
+		DisplayName:  r.FormValue("display_name"),
+		Description:  r.FormValue("description"),
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("HX-Trigger", "notesChanged")
+	renderTempl(w, r, http.StatusOK, templates.ProfileEditorCard(ref, saved.DisplayName, saved.Description, true))
 }
 
 func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
@@ -600,16 +759,18 @@ func (s *Server) handleAPIListNotes(w http.ResponseWriter, r *http.Request) {
 }
 
 type apiCreateNotePayload struct {
-	ResourceKind string   `json:"resourceKind"`
-	Namespace    string   `json:"namespace"`
-	ResourceName string   `json:"resourceName"`
-	OwnerKind    string   `json:"ownerKind,omitempty"`
-	OwnerName    string   `json:"ownerName,omitempty"`
-	Author       string   `json:"author"`
-	Severity     string   `json:"severity"`
-	Pinned       bool     `json:"pinned"`
-	Tags         []string `json:"tags"`
-	Body         string   `json:"body"`
+	ResourceKind   string   `json:"resourceKind"`
+	Namespace      string   `json:"namespace"`
+	ResourceName   string   `json:"resourceName"`
+	OwnerKind      string   `json:"ownerKind,omitempty"`
+	OwnerName      string   `json:"ownerName,omitempty"`
+	Author         string   `json:"author"`
+	Severity       string   `json:"severity"`
+	Status         string   `json:"status,omitempty"`
+	SupportMessage string   `json:"supportMessage,omitempty"`
+	Pinned         bool     `json:"pinned"`
+	Tags           []string `json:"tags"`
+	Body           string   `json:"body"`
 }
 
 func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
@@ -632,12 +793,14 @@ func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
 			Namespace: p.Namespace,
 			Name:      p.ResourceName,
 		},
-		OwnerRef: ownerRef,
-		Author:   p.Author,
-		Severity: domain.ParseSeverity(p.Severity),
-		Pinned:   p.Pinned,
-		Tags:     p.Tags,
-		Body:     p.Body,
+		OwnerRef:       ownerRef,
+		Author:         p.Author,
+		Severity:       domain.ParseSeverity(p.Severity),
+		Status:         domain.ParseNoteStatus(p.Status),
+		SupportMessage: p.SupportMessage,
+		Pinned:         p.Pinned,
+		Tags:           p.Tags,
+		Body:           p.Body,
 	})
 	if err != nil {
 		status := http.StatusInternalServerError
@@ -744,6 +907,7 @@ func (s *Server) fetchResourcesWithStats(ctx context.Context, kind domain.Resour
 			deployStats = ds
 		}
 	}
+	profiles, _ := s.notes.ListProfiles(ctx)
 
 	q := strings.ToLower(strings.TrimSpace(query))
 	filtered := make([]domain.ResourceSummary, 0, len(items))
@@ -751,12 +915,26 @@ func (s *Server) fetchResourcesWithStats(ctx context.Context, kind domain.Resour
 		if st, ok := stats[it.Ref.Key()]; ok {
 			it.NoteCount = st.Total
 			it.PinnedNoteCount = st.Pinned
+			it.ActiveIssueCount = st.ActiveIssues
 			it.HighestSeverity = st.HighestSeverity
+			it.ActiveAlertSeverity = st.ActiveAlertSeverity
 		}
 		if it.OwnerRef != nil && deployStats != nil {
 			if dst, ok := deployStats[it.OwnerRef.Key()]; ok {
 				it.WorkloadNoteCount = dst.Total
 				it.WorkloadHighestSeverity = dst.HighestSeverity
+				it.WorkloadAlertSeverity = dst.ActiveAlertSeverity
+			}
+		}
+		if profiles != nil {
+			if prof, ok := profiles[it.Ref.Key()]; ok {
+				it.DisplayName = prof.DisplayName
+				it.Description = prof.Description
+			} else if it.OwnerRef != nil {
+				if prof, ok := profiles[it.OwnerRef.Key()]; ok {
+					it.DisplayName = prof.DisplayName
+					it.Description = prof.Description
+				}
 			}
 		}
 		if q != "" && !matchesQuery(it, q) {
@@ -807,8 +985,14 @@ func viewRefFromQuery(r *http.Request, fallback domain.ResourceRef) domain.Resou
 func matchesQuery(it domain.ResourceSummary, q string) bool {
 	if strings.Contains(strings.ToLower(it.Ref.Name), q) ||
 		strings.Contains(strings.ToLower(it.Ref.Namespace), q) ||
+		strings.Contains(strings.ToLower(it.DisplayName), q) ||
+		strings.Contains(strings.ToLower(it.Description), q) ||
 		strings.Contains(strings.ToLower(it.Status), q) ||
+		strings.Contains(strings.ToLower(domain.PlainStatus(it.Status, it.StatusTone)), q) ||
 		strings.Contains(strings.ToLower(it.NodeName), q) {
+		return true
+	}
+	if it.OwnerRef != nil && strings.Contains(strings.ToLower(it.OwnerRef.Name), q) {
 		return true
 	}
 	for _, img := range it.Images {
@@ -879,6 +1063,28 @@ func setAuthorCookie(w http.ResponseWriter, author string) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// readSimpleMode returns true (beginner / IT Support friendly mode) by default,
+// honoring ?mode=k8s|simple and persisting the preference in a cookie.
+func readSimpleMode(r *http.Request, w http.ResponseWriter) bool {
+	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode"))); q == "k8s" || q == "simple" {
+		if w != nil {
+			http.SetCookie(w, &http.Cookie{
+				Name:     viewModeCookieName,
+				Value:    q,
+				Path:     "/",
+				MaxAge:   60 * 60 * 24 * 365,
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
+		return q == "simple"
+	}
+	if c, err := r.Cookie(viewModeCookieName); err == nil {
+		return strings.ToLower(strings.TrimSpace(c.Value)) != "k8s"
+	}
+	return true
 }
 
 func renderTempl(w http.ResponseWriter, r *http.Request, status int, c templ.Component) {
