@@ -34,7 +34,7 @@ templ LoginPage(errMsg, username, nextURL string) {
 								type="text"
 								name="username"
 								value={ username }
-								placeholder="e.g. baris"
+								placeholder="e.g. john"
 								autocomplete="username"
 								required
 								autofocus
@@ -56,8 +56,8 @@ templ LoginPage(errMsg, username, nextURL string) {
 					</form>
 
 					<div class="auth-footer">
+						<a href="/demo" style="font-size: 11px;">← Live Cluster Preview</a>
 						<span class="ro-badge">Read-Only on K8s</span>
-						<span>Accounts are managed by your KubeNotes Admin.</span>
 					</div>
 				</div>
 			</main>
@@ -100,7 +100,7 @@ templ SetupPage(errMsg, username string) {
 								type="text"
 								name="username"
 								value={ username }
-								placeholder="e.g. baris"
+								placeholder="e.g. john"
 								autocomplete="username"
 								required
 								autofocus
@@ -112,7 +112,7 @@ templ SetupPage(errMsg, username string) {
 							<input
 								type="text"
 								name="display_name"
-								placeholder="e.g. Baris"
+								placeholder="e.g. John"
 								class="control-input auth-input"
 							/>
 						</label>

@@ -1,0 +1,475 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// DemoPodNode holds ONLY safe, non-confidential Kubernetes pod preview fields.
+type DemoPodNode struct {
+	Name       string
+	Namespace  string
+	AppName    string
+	Status     string
+	StatusTone string
+	Ready      string
+	Age        string
+}
+
+// DemoNamespaceNode holds ONLY safe, non-confidential Kubernetes namespace preview fields.
+type DemoNamespaceNode struct {
+	Name       string
+	Palette    string
+	SizePx     int
+	Status     string
+	StatusTone string
+	Age        string
+	PodCount   int
+	Pods       []DemoPodNode
+}
+
+// DemoStageData powers the public live cluster preview map (Kubernetes terms only, zero notes/secrets).
+type DemoStageData struct {
+	Namespaces         []DemoNamespaceNode
+	DropdownNamespaces []string
+	FocusedNS          *DemoNamespaceNode
+	SelectedNS         string
+	SearchQuery        string
+	TotalPods          int
+}
+
+// DemoPageData renders the full public landing demo view.
+type DemoPageData struct {
+	Stage        DemoStageData
+	SignedIn     bool
+	ErrorMessage string
+}
+
+// DemoPreviewData populates the sanitized read-only preview drawer on the public landing page.
+type DemoPreviewData struct {
+	KindSingular string
+	Name         string
+	Namespace    string
+	AppName      string
+	Status       string
+	StatusTone   string
+	Ready        string
+	Age          string
+	PodCount     int
+}
+
+templ DemoPage(data DemoPageData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>KubeNotes — Live Kubernetes Cluster Preview</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href="/static/map.css"/>
+			<script src="/static/htmx.min.js"></script>
+			<script src="/static/map.js" defer></script>
+		</head>
+		<body class="map-body">
+			<div class="map-shell">
+				<!-- Top Public Showcase HUD -->
+				<header class="map-hud">
+					<div class="hud-left">
+						<a href="/demo" class="hud-brand" title="KubeNotes Live Preview">
+							<span class="brand-logo">KN</span>
+							<span>
+								<span class="brand-title">KubeNotes</span>
+								<span class="hud-cluster-sub">Kubernetes Cluster Notebook</span>
+							</span>
+						</a>
+						<span class="demo-live-badge" title="Live read-only feed from a running Kubernetes cluster">
+							<span class="dot dot-ok"></span>
+							LIVE PREVIEW
+						</span>
+						<span class="ro-badge" title="Strictly read-only RBAC — zero cluster mutation permissions">READ-ONLY</span>
+					</div>
+
+					<div class="hud-right">
+						<form
+							id="demo-filter-form"
+							class="hud-controls"
+							hx-get="/ui/demo"
+							hx-target="#bubble-stage"
+							hx-swap="innerHTML"
+							hx-indicator="#demo-loading"
+							hx-trigger="change, submit"
+						>
+							<select
+								id="demo-ns-select"
+								name="ns"
+								class="hud-select"
+								aria-label="Jump to namespace"
+							>
+								<option value="" selected?={ data.Stage.SelectedNS == "" }>🌐 All Namespaces</option>
+								for _, ns := range data.Stage.DropdownNamespaces {
+									<option value={ ns } selected?={ data.Stage.SelectedNS == ns }>
+										◎ { ns }
+									</option>
+								}
+							</select>
+							<input
+								type="search"
+								name="q"
+								value={ data.Stage.SearchQuery }
+								placeholder="Filter namespaces or pods…"
+								class="hud-input"
+								hx-get="/ui/demo"
+								hx-target="#bubble-stage"
+								hx-include="#demo-filter-form"
+								hx-trigger="keyup changed delay:200ms, search"
+								hx-indicator="#demo-loading"
+							/>
+							<button type="submit" class="btn" title="Refresh live cluster state">↻</button>
+						</form>
+
+						<a
+							href="https://github.com/barisMarathon/kubenotes"
+							target="_blank"
+							rel="noopener noreferrer"
+							class="btn demo-github-link"
+						>
+							GitHub ↗
+						</a>
+
+						if data.SignedIn {
+							<a href="/map" class="btn btn-primary demo-signin-btn">Open Workspace →</a>
+						} else {
+							<a href="/login" class="btn btn-primary demo-signin-btn">Sign In →</a>
+						}
+						<span id="demo-loading" class="htmx-indicator">Syncing…</span>
+					</div>
+				</header>
+
+				<!-- Welcoming Hero Ribbon for Repo Visitors -->
+				<section class="demo-hero-strip">
+					<div class="demo-hero-copy">
+						<h1 class="demo-hero-title">Welcome to KubeNotes</h1>
+						<p class="demo-hero-desc">
+							A live, read-only visual map of a real Kubernetes cluster built with <strong>Go + Templ + HTMX</strong>.
+							Drag the bubbles, scroll to zoom, and click any <strong>Namespace</strong> to explore its live <strong>Pods</strong>.
+						</p>
+					</div>
+					<div class="demo-feature-pills">
+						<span class="demo-pill">Zero Write RBAC</span>
+						<span class="demo-pill">Interactive Physics Map</span>
+						<span class="demo-pill">Team Notes Private to Signed-In Users</span>
+					</div>
+				</section>
+
+				<!-- Infinite Pannable & Zoomable Bubble Canvas -->
+				<main class="map-canvas">
+					if data.ErrorMessage != "" {
+						<div class="alert-banner map-error-banner">{ data.ErrorMessage }</div>
+					}
+					<div id="bubble-stage" class="bubble-stage">
+						@DemoStage(data.Stage)
+					</div>
+
+					<!-- Google-Earth-Style Floating Zoom & Layout Controls -->
+					<div class="map-zoom-hud" aria-label="Map zoom and layout controls">
+						<button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in (+)">+</button>
+						<span class="zoom-readout" id="zoom-readout" title="Current zoom level">100%</span>
+						<button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out (-)">−</button>
+						<div class="zoom-divider"></div>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-zoom-fit" title="Fit all circles to screen (0)">⌖ Fit</button>
+						<button type="button" class="zoom-btn zoom-btn-wide" id="btn-layout-reset" title="Reset circle positions">↺ Reset</button>
+					</div>
+
+					<!-- Compact Visual Legend -->
+					<div class="map-legend" aria-label="Map legend">
+						<span class="legend-item">✋ Drag map to pan</span>
+						<span class="legend-item">🔍 Scroll to zoom</span>
+						<span class="legend-item"><span class="legend-orb-dot orb-cyan"></span> Drag circles</span>
+						<span class="legend-item"><span class="dot dot-ok"></span> Running</span>
+						<span class="legend-item"><span class="dot dot-warn"></span> Pending</span>
+						<span class="legend-item"><span class="dot dot-error"></span> Failed</span>
+					</div>
+				</main>
+			</div>
+
+			<div id="inspector-drawer" class="drawer-container"></div>
+			<script>
+				document.addEventListener("keydown", function (e) {
+					if (e.key === "Escape") {
+						const drawer = document.getElementById("inspector-drawer");
+						if (drawer) drawer.innerHTML = "";
+					}
+				});
+				document.body.addEventListener("demoStateChanged", function (e) {
+					if (!e.detail) return;
+					const sel = document.getElementById("demo-ns-select");
+					if (sel && typeof e.detail.ns === "string") sel.value = e.detail.ns;
+				});
+			</script>
+		</body>
+	</html>
+}
+
+templ DemoStage(stage DemoStageData) {
+	<div class="stage-bar">
+		<div class="stage-breadcrumbs">
+			<button
+				type="button"
+				class={ "crumb-btn", templ.KV("active", stage.FocusedNS == nil) }
+				hx-get={ demoUIURL("", stage.SearchQuery) }
+				hx-target="#bubble-stage"
+				hx-swap="innerHTML"
+			>
+				🌐 Cluster ({ fmt.Sprintf("%d", len(stage.Namespaces)) } namespaces)
+			</button>
+			if stage.FocusedNS != nil {
+				<span class="crumb-sep">›</span>
+				<span class="crumb-current">◎ { stage.FocusedNS.Name }</span>
+			}
+		</div>
+
+		<div class="stage-actions">
+			<span class="stage-hint">
+				if stage.FocusedNS != nil {
+					Click any Pod bubble to preview metadata · Drag bubbles inside the namespace box
+				} else {
+					Click any Namespace bubble to explore its Pods · { fmt.Sprintf("%d", stage.TotalPods) } live pods
+				}
+			</span>
+			<button
+				type="button"
+				class="btn"
+				id="btn-stage-reset"
+				onclick="window.KubeNotesMap && window.KubeNotesMap.resetLayout()"
+				title="Reset all circles and zoom back to default layout"
+			>
+				↺ Reset View
+			</button>
+		</div>
+	</div>
+
+	<div id="map-viewport" class="map-viewport" data-map-scope={ demoScopeKey(stage) }>
+		<div id="map-world" class="map-world">
+			<svg id="map-connectors" class="map-connectors" aria-hidden="true"></svg>
+			<div id="map-content" class="map-content">
+				if stage.FocusedNS != nil {
+					@DemoNamespacePodsView(*stage.FocusedNS)
+				} else {
+					@DemoClusterView(stage)
+				}
+			</div>
+		</div>
+	</div>
+}
+
+templ DemoClusterView(stage DemoStageData) {
+	if len(stage.Namespaces) == 0 {
+		<div class="map-empty">
+			<h3>No matching namespaces</h3>
+			<p>Clear your search filter to view all live namespaces in this preview.</p>
+		</div>
+	} else {
+		<!-- Free-floating Namespace bubbles on the infinite Agar.io canvas -->
+		<div class="orbs-arena cluster-arena">
+			for idx, ns := range stage.Namespaces {
+				<div
+					class={ "orb-wrap " + ns.Palette }
+					data-drag-id={ fmt.Sprintf("demo-ns:%s", ns.Name) }
+					style={ fmt.Sprintf("--orb-size: %dpx; --float-delay: -%.1fs;", ns.SizePx, float64(idx%6)*0.7) }
+				>
+					<div
+						class="orb orb-namespace"
+						role="button"
+						tabindex="0"
+						hx-get={ demoUIURL(ns.Name, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+						title={ fmt.Sprintf("Namespace %s (%d pods) — click to explore", ns.Name, ns.PodCount) }
+					>
+						<span class="orb-kind">NAMESPACE</span>
+						<span class="orb-name">{ ns.Name }</span>
+						<span class="orb-stats">
+							<span class={ dotClass(ns.StatusTone) }></span>
+							<span>{ fmt.Sprintf("%d pod(s)", ns.PodCount) }</span>
+						</span>
+						<span class="orb-cta">Explore pods →</span>
+					</div>
+
+					if ns.PodCount > 0 {
+						<div class="orb-satellites" aria-hidden="true">
+							for dIdx := range miniOrbitCount(ns.PodCount) {
+								<span
+									class="sat-dot"
+									style={ fmt.Sprintf("--sat-angle: %ddeg;", dIdx*42+140) }
+								></span>
+							}
+						</div>
+					}
+				</div>
+			}
+		</div>
+	}
+}
+
+templ DemoNamespacePodsView(ns DemoNamespaceNode) {
+	<div class={ "ns-membrane " + ns.Palette } data-bounds-box="true">
+		<div class="ns-membrane-header" data-bounds-header="true">
+			<div class="ns-membrane-title">
+				<span class={ "legend-orb-dot " + ns.Palette }></span>
+				<h2>{ ns.Name }</h2>
+				<span class={ statusClass(ns.StatusTone) }>
+					<span class={ dotClass(ns.StatusTone) }></span>
+					{ ns.Status }
+				</span>
+				<span class="ns-summary-chip">{ fmt.Sprintf("%d Pod(s)", ns.PodCount) }</span>
+			</div>
+			<span class="stage-hint">Public preview — team notes &amp; internal cluster details are hidden</span>
+		</div>
+
+		if len(ns.Pods) == 0 {
+			<div class="map-empty">
+				<h3>No pods currently running in { ns.Name }</h3>
+				<p>Return to Cluster view to explore other namespaces.</p>
+			</div>
+		} else {
+			<div class="pods-arena">
+				for idx, pod := range ns.Pods {
+					<div
+						class={ "orb-wrap " + ns.Palette }
+						data-drag-id={ fmt.Sprintf("demo-pod:%s/%s", pod.Namespace, pod.Name) }
+						style={ fmt.Sprintf("--orb-size: 146px; --float-delay: -%.1fs;", float64((idx+2)%6)*0.55) }
+					>
+						<div
+							class="orb orb-pod"
+							role="button"
+							tabindex="0"
+							hx-get={ fmt.Sprintf("/ui/demo/preview/pods/%s/%s", pod.Namespace, pod.Name) }
+							hx-target="#inspector-drawer"
+							hx-swap="innerHTML"
+							title={ fmt.Sprintf("Pod %s (%s) — click for read-only preview", pod.Name, pod.Status) }
+						>
+							<span class="orb-kind">POD</span>
+							<span class="orb-name">{ shortPodLabel(pod.Name) }</span>
+							if pod.AppName != "" {
+								<span class="orb-sub-id">{ pod.AppName }</span>
+							}
+							<span class="orb-stats">
+								<span class={ dotClass(pod.StatusTone) }></span>
+								{ pod.Status }
+								if pod.Ready != "" {
+									· { pod.Ready }
+								}
+							</span>
+						</div>
+					</div>
+				}
+			</div>
+		}
+	</div>
+}
+
+templ DemoPreviewDrawer(p DemoPreviewData) {
+	<div
+		class="drawer-backdrop"
+		hx-get="/ui/demo/close"
+		hx-target="#inspector-drawer"
+		hx-swap="innerHTML"
+	></div>
+	<aside class="drawer-panel" role="dialog" aria-label="Public resource preview">
+		<div class="drawer-header">
+			<div class="drawer-title-group">
+				<div class="drawer-kind-row">
+					<span class="kind-badge">{ p.KindSingular }</span>
+					if p.Namespace != "" {
+						<span class="ns-chip">{ p.Namespace }</span>
+					}
+					<span class={ statusClass(p.StatusTone) }>
+						<span class={ dotClass(p.StatusTone) }></span>
+						{ p.Status }
+					</span>
+				</div>
+				<h2 class="drawer-name">{ p.Name }</h2>
+			</div>
+			<button
+				type="button"
+				class="btn btn-ghost"
+				hx-get="/ui/demo/close"
+				hx-target="#inspector-drawer"
+				hx-swap="innerHTML"
+			>
+				✕ Close
+			</button>
+		</div>
+		<div class="drawer-body">
+			<section class="drawer-section">
+				<div class="drawer-section-header">
+					<h3 class="drawer-section-title">Live Kubernetes Metadata</h3>
+					<span class="ro-badge">Public Preview</span>
+				</div>
+				<div class="kv-grid">
+					<div class="kv-key">Kind</div>
+					<div class="kv-val">{ p.KindSingular }</div>
+					if p.Namespace != "" {
+						<div class="kv-key">Namespace</div>
+						<div class="kv-val">{ p.Namespace }</div>
+					}
+					if p.AppName != "" {
+						<div class="kv-key">App</div>
+						<div class="kv-val">{ p.AppName }</div>
+					}
+					<div class="kv-key">Status</div>
+					<div class="kv-val">{ p.Status }</div>
+					if p.Ready != "" {
+						<div class="kv-key">Ready</div>
+						<div class="kv-val">{ p.Ready }</div>
+					}
+					<div class="kv-key">Age</div>
+					<div class="kv-val">{ p.Age }</div>
+				</div>
+			</section>
+
+			<section class="demo-lock-card">
+				<div class="demo-lock-icon">🔒</div>
+				<h3>Team Notes &amp; Internal Details Protected</h3>
+				<p>
+					In this public preview, internal cluster metadata (IPs, nodes, images, labels) and team notes are hidden.
+					Signed-in <strong>Engineers</strong> and <strong>IT Support</strong> get persistent notes that survive pod restarts,
+					active incident triage, and role-based workflows.
+				</p>
+				<div class="demo-lock-actions">
+					<a href="/login" class="btn btn-primary">Sign In to KubeNotes →</a>
+					<a
+						href="https://github.com/barisMarathon/kubenotes"
+						target="_blank"
+						rel="noopener noreferrer"
+						class="btn"
+					>
+						View Source on GitHub ↗
+					</a>
+				</div>
+			</section>
+		</div>
+	</aside>
+}
+
+func demoScopeKey(stage DemoStageData) string {
+	if stage.FocusedNS != nil {
+		return "demo-ns:" + stage.FocusedNS.Name
+	}
+	return "demo-cluster"
+}
+
+func demoUIURL(ns, q string) string {
+	v := url.Values{}
+	if ns != "" {
+		v.Set("ns", ns)
+	}
+	if strings.TrimSpace(q) != "" {
+		v.Set("q", strings.TrimSpace(q))
+	}
+	if enc := v.Encode(); enc != "" {
+		return "/ui/demo?" + enc
+	}
+	return "/ui/demo"
+}
