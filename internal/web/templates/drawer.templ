@@ -18,6 +18,7 @@ type DrawerData struct {
 	Notes          []domain.Note
 	InheritedNotes []domain.Note // Parent Deployment + previous pod notes shown on Pods
 	DefaultAuthor  string
+	CanWriteNotes  bool
 	SimpleMode     bool
 	Now            time.Time
 	FormError      string
@@ -74,14 +75,16 @@ templ ResourceDrawer(data DrawerData) {
 			</button>
 		</div>
 		<div class="drawer-body">
-			<!-- Plain-English Friendly Alias & Purpose Editor (helps IT Support immediately recognize services) -->
-			<section class="drawer-section" id="profile-section">
-				@ProfileEditorCard(data.ProfileTarget, data.Detail.Summary.DisplayName, data.Detail.Summary.Description, false)
-			</section>
+			<!-- Plain-English Friendly Alias & Purpose (editable by Engineers & Admins; read-only for IT Support) -->
+			if data.CanWriteNotes || data.Detail.Summary.DisplayName != "" || data.Detail.Summary.Description != "" {
+				<section class="drawer-section" id="profile-section">
+					@ProfileEditorCard(data.ProfileTarget, data.Detail.Summary.DisplayName, data.Detail.Summary.Description, data.CanWriteNotes, false)
+				</section>
+			}
 
 			<!-- Team Notes Section (Primary Focus) -->
 			<section class="drawer-section" id="notes-section">
-				@NotesSection(data.Detail.Summary.Ref, data.Detail.Summary.OwnerRef, data.Notes, data.DefaultAuthor, data.FormError)
+				@NotesSection(data.Detail.Summary.Ref, data.Detail.Summary.OwnerRef, data.Notes, data.DefaultAuthor, data.CanWriteNotes, data.FormError)
 			</section>
 
 			<!-- Carried-over Service History when viewing a Pod -->
@@ -252,140 +255,150 @@ templ ResourceDrawer(data DrawerData) {
 	</aside>
 }
 
-templ ProfileEditorCard(target domain.ResourceRef, displayName, description string, saved bool) {
-	<details open?={ displayName == "" && description == "" }>
-		<summary class="drawer-details-summary">
-			<span class="drawer-section-title">
-				Friendly Name &amp; Purpose
-				if displayName != "" {
-					· <span style="color: var(--text-primary); text-transform: none; letter-spacing: 0;">{ displayName }</span>
-				}
-			</span>
-			if saved {
-				<span class="ro-badge">✓ Saved</span>
-			} else {
-				<span style="font-size: 11px; color: var(--text-muted);">Edit</span>
+templ ProfileEditorCard(target domain.ResourceRef, displayName, description string, canWrite bool, saved bool) {
+	if !canWrite {
+		<div>
+			<div class="drawer-section-title">About This Service</div>
+			if displayName != "" {
+				<div style="font-weight: 600; font-size: 13px; margin-top: 6px;">{ displayName }</div>
 			}
-		</summary>
-		if description != "" {
-			<div style="font-size: 12px; color: var(--text-secondary); margin: 6px 0 8px;">{ description }</div>
-		}
-		<form
-			class="profile-form"
-			hx-post="/ui/profile"
-			hx-target="#profile-section"
-			hx-swap="innerHTML"
-		>
-			<input type="hidden" name="kind" value={ string(target.Kind) }/>
-			<input type="hidden" name="namespace" value={ target.Namespace }/>
-			<input type="hidden" name="name" value={ target.Name }/>
-			<input
-				type="text"
-				name="display_name"
-				value={ displayName }
-				placeholder="Friendly name for IT Support (e.g. Card Payment Service)"
-				class="control-input"
-			/>
-			<input
-				type="text"
-				name="description"
-				value={ description }
-				placeholder="What does this app/area do? (1 short line)"
-				class="control-input"
-			/>
-			<div style="display: flex; justify-content: flex-end;">
-				<button type="submit" class="btn">Save Friendly Name</button>
-			</div>
-		</form>
-	</details>
+			if description != "" {
+				<div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">{ description }</div>
+			}
+		</div>
+	} else {
+		<details open?={ displayName == "" && description == "" }>
+			<summary class="drawer-details-summary">
+				<span class="drawer-section-title">
+					Friendly Name &amp; Purpose
+					if displayName != "" {
+						· <span style="color: var(--text-primary); text-transform: none; letter-spacing: 0;">{ displayName }</span>
+					}
+				</span>
+				if saved {
+					<span class="ro-badge">✓ Saved</span>
+				} else {
+					<span style="font-size: 11px; color: var(--text-muted);">Edit</span>
+				}
+			</summary>
+			if description != "" {
+				<div style="font-size: 12px; color: var(--text-secondary); margin: 6px 0 8px;">{ description }</div>
+			}
+			<form
+				class="profile-form"
+				hx-post="/ui/profile"
+				hx-target="#profile-section"
+				hx-swap="innerHTML"
+			>
+				<input type="hidden" name="kind" value={ string(target.Kind) }/>
+				<input type="hidden" name="namespace" value={ target.Namespace }/>
+				<input type="hidden" name="name" value={ target.Name }/>
+				<input
+					type="text"
+					name="display_name"
+					value={ displayName }
+					placeholder="Friendly name for IT Support (e.g. Card Payment Service)"
+					class="control-input"
+				/>
+				<input
+					type="text"
+					name="description"
+					value={ description }
+					placeholder="What does this app/area do? (1 short line)"
+					class="control-input"
+				/>
+				<div style="display: flex; justify-content: flex-end;">
+					<button type="submit" class="btn">Save Friendly Name</button>
+				</div>
+			</form>
+		</details>
+	}
 }
 
-templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes []domain.Note, defaultAuthor string, formError string) {
+templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes []domain.Note, defaultAuthor string, canWrite bool, formError string) {
 	<div class="drawer-section-header">
 		<h3 class="drawer-section-title">
 			Shared Team Notes ({ fmt.Sprintf("%d", len(notes)) })
 		</h3>
-		<span style="font-size: 11px; color: var(--text-muted);">Visible to Ops &amp; IT Support</span>
+		if canWrite {
+			<span style="font-size: 11px; color: var(--text-muted);">Posting as <strong>{ defaultAuthor }</strong></span>
+		} else {
+			<span class="role-badge role-support">View-Only (IT Support)</span>
+		}
 	</div>
 
 	if formError != "" {
 		<div class="alert-banner">{ formError }</div>
 	}
 
-	<form
-		class="note-form"
-		hx-post="/ui/notes"
-		hx-target="#notes-section"
-		hx-swap="innerHTML"
-	>
-		<input type="hidden" name="kind" value={ string(ref.Kind) }/>
-		<input type="hidden" name="namespace" value={ ref.Namespace }/>
-		<input type="hidden" name="name" value={ ref.Name }/>
-		if ownerRef != nil {
-			<input type="hidden" name="owner_kind" value={ string(ownerRef.Kind) }/>
-			<input type="hidden" name="owner_name" value={ ownerRef.Name }/>
-		}
+	if canWrite {
+		<form
+			class="note-form"
+			hx-post="/ui/notes"
+			hx-target="#notes-section"
+			hx-swap="innerHTML"
+		>
+			<input type="hidden" name="kind" value={ string(ref.Kind) }/>
+			<input type="hidden" name="namespace" value={ ref.Namespace }/>
+			<input type="hidden" name="name" value={ ref.Name }/>
+			if ownerRef != nil {
+				<input type="hidden" name="owner_kind" value={ string(ownerRef.Kind) }/>
+				<input type="hidden" name="owner_name" value={ ownerRef.Name }/>
+			}
 
-		<div class="note-form-row">
-			<select name="severity" class="control-select" aria-label="Note severity">
-				<option value="info">Info</option>
-				<option value="runbook">Runbook</option>
-				<option value="warning">Warning</option>
-				<option value="incident">Incident</option>
-			</select>
-			<select name="status" class="control-select" aria-label="Issue status">
-				<option value="open">Open</option>
-				<option value="investigating">Investigating</option>
-				<option value="resolved">Resolved</option>
-			</select>
+			<div class="note-form-row">
+				<select name="severity" class="control-select" aria-label="Note severity">
+					<option value="info">Info</option>
+					<option value="runbook">Runbook</option>
+					<option value="warning">Warning</option>
+					<option value="incident">Incident</option>
+				</select>
+				<select name="status" class="control-select" aria-label="Issue status">
+					<option value="open">Open</option>
+					<option value="investigating">Investigating</option>
+					<option value="resolved">Resolved</option>
+				</select>
+				<input
+					type="text"
+					name="tags"
+					placeholder="Tags (oncall, db)"
+					class="control-input"
+					style="flex: 1; min-width: 120px;"
+				/>
+			</div>
+
 			<input
 				type="text"
-				name="author"
-				value={ defaultAuthor }
-				placeholder="Your name"
+				name="support_message"
+				placeholder="📣 Optional IT Support summary (what to tell users / ETA)"
 				class="control-input"
-				style="width: 115px;"
 			/>
-			<input
-				type="text"
-				name="tags"
-				placeholder="Tags (oncall, db)"
-				class="control-input"
-				style="flex: 1; min-width: 100px;"
-			/>
-		</div>
 
-		<input
-			type="text"
-			name="support_message"
-			placeholder="📣 Optional IT Support summary (what to tell users / ETA)"
-			class="control-input"
-		/>
+			<textarea
+				name="body"
+				class="note-textarea"
+				placeholder="Add team notes, incident details, or runbook steps…"
+				required
+			></textarea>
 
-		<textarea
-			name="body"
-			class="note-textarea"
-			placeholder="Add team notes, incident details, or runbook steps…"
-			required
-		></textarea>
+			if ownerRef != nil {
+				<label class="owner-link-toggle">
+					<input type="checkbox" name="link_owner" value="true" checked/>
+					<span>
+						Keep this note attached to <strong class="mono">{ ownerRef.Name }</strong> across restarts
+					</span>
+				</label>
+			}
 
-		if ownerRef != nil {
-			<label class="owner-link-toggle">
-				<input type="checkbox" name="link_owner" value="true" checked/>
-				<span>
-					Keep this note attached to <strong class="mono">{ ownerRef.Name }</strong> across restarts
-				</span>
-			</label>
-		}
-
-		<div class="note-form-footer">
-			<label class="checkbox-label">
-				<input type="checkbox" name="pinned" value="true"/>
-				Pin to top
-			</label>
-			<button type="submit" class="btn btn-primary">Add Team Note</button>
-		</div>
-	</form>
+			<div class="note-form-footer">
+				<label class="checkbox-label">
+					<input type="checkbox" name="pinned" value="true"/>
+					Pin to top
+				</label>
+				<button type="submit" class="btn btn-primary">Add Team Note</button>
+			</div>
+		</form>
+	}
 
 	if len(notes) == 0 {
 		<div style="text-align: center; padding: 18px 10px; color: var(--text-muted); font-size: 12px;">
@@ -394,7 +407,7 @@ templ NotesSection(ref domain.ResourceRef, ownerRef *domain.ResourceRef, notes [
 	} else {
 		<div class="notes-stack">
 			for _, n := range notes {
-				@NoteCard(n, ref)
+				@NoteCard(n, ref, canWrite)
 			}
 		</div>
 	}
@@ -410,7 +423,7 @@ templ NoteStatusPill(n domain.Note) {
 	}
 }
 
-templ NoteCard(n domain.Note, viewRef domain.ResourceRef) {
+templ NoteCard(n domain.Note, viewRef domain.ResourceRef, canWrite bool) {
 	<article
 		id={ fmt.Sprintf("note-card-%d", n.ID) }
 		class={ noteCardClass(n) }
@@ -431,63 +444,65 @@ templ NoteCard(n domain.Note, viewRef domain.ResourceRef) {
 				}
 				<span class="note-time" title={ formatTimestamp(n.UpdatedAt) }>{ formatTimestamp(n.UpdatedAt) }</span>
 			</div>
-			<div class="note-actions">
-				if n.Status == domain.StatusResolved {
+			if canWrite {
+				<div class="note-actions">
+					if n.Status == domain.StatusResolved {
+						<button
+							type="button"
+							class="btn btn-ghost"
+							hx-post={ noteStatusURL(n.ID, domain.StatusOpen, viewRef) }
+							hx-target="#notes-section"
+							hx-swap="innerHTML"
+							title="Reopen this issue"
+						>
+							↺ Reopen
+						</button>
+					} else if n.Severity == domain.SeverityIncident || n.Severity == domain.SeverityWarning {
+						<button
+							type="button"
+							class="btn btn-ghost btn-resolve"
+							hx-post={ noteStatusURL(n.ID, domain.StatusResolved, viewRef) }
+							hx-target="#notes-section"
+							hx-swap="innerHTML"
+							title="Mark issue as resolved (clears red/amber alerts)"
+						>
+							✓ Resolve
+						</button>
+					}
 					<button
 						type="button"
 						class="btn btn-ghost"
-						hx-post={ noteStatusURL(n.ID, domain.StatusOpen, viewRef) }
+						hx-post={ noteActionURL(n.ID, "pin", viewRef) }
 						hx-target="#notes-section"
 						hx-swap="innerHTML"
-						title="Reopen this issue"
 					>
-						↺ Reopen
+						if n.Pinned {
+							Unpin
+						} else {
+							Pin
+						}
 					</button>
-				} else if n.Severity == domain.SeverityIncident || n.Severity == domain.SeverityWarning {
 					<button
 						type="button"
-						class="btn btn-ghost btn-resolve"
-						hx-post={ noteStatusURL(n.ID, domain.StatusResolved, viewRef) }
+						class="btn btn-ghost"
+						hx-get={ noteActionURL(n.ID, "edit", viewRef) }
+						hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
+						hx-swap="outerHTML"
+					>
+						Edit
+					</button>
+					<button
+						type="button"
+						class="btn btn-ghost btn-danger"
+						hx-delete={ noteActionURL(n.ID, "", viewRef) }
 						hx-target="#notes-section"
 						hx-swap="innerHTML"
-						title="Mark issue as resolved (clears red/amber alerts)"
+						hx-confirm="Delete this team note?"
 					>
-						✓ Resolve
+						Delete
 					</button>
-				}
-				<button
-					type="button"
-					class="btn btn-ghost"
-					hx-post={ noteActionURL(n.ID, "pin", viewRef) }
-					hx-target="#notes-section"
-					hx-swap="innerHTML"
-				>
-					if n.Pinned {
-						Unpin
-					} else {
-						Pin
-					}
-				</button>
-				<button
-					type="button"
-					class="btn btn-ghost"
-					hx-get={ noteActionURL(n.ID, "edit", viewRef) }
-					hx-target={ fmt.Sprintf("#note-card-%d", n.ID) }
-					hx-swap="outerHTML"
-				>
-					Edit
-				</button>
-				<button
-					type="button"
-					class="btn btn-ghost btn-danger"
-					hx-delete={ noteActionURL(n.ID, "", viewRef) }
-					hx-target="#notes-section"
-					hx-swap="innerHTML"
-					hx-confirm="Delete this team note?"
-				>
-					Delete
-				</button>
-			</div>
+				</div>
+			}
 		</div>
 		if n.SupportMessage != "" {
 			<div class="support-callout">

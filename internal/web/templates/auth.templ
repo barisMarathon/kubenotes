@@ -1,0 +1,147 @@
+package templates
+
+templ LoginPage(errMsg, username, nextURL string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>Sign In — KubeNotes</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+		</head>
+		<body class="auth-body">
+			<main class="auth-shell">
+				<div class="auth-card">
+					<div class="auth-brand">
+						<div class="brand-logo" style="width: 36px; height: 36px; font-size: 15px;">KN</div>
+						<div>
+							<h1 class="auth-title">KubeNotes</h1>
+							<div class="auth-sub">Team Cluster Notebook &amp; Status Map</div>
+						</div>
+					</div>
+
+					if errMsg != "" {
+						<div class="alert-banner">{ errMsg }</div>
+					}
+
+					<form method="POST" action="/login" class="auth-form">
+						if nextURL != "" {
+							<input type="hidden" name="next" value={ nextURL }/>
+						}
+						<label class="auth-field">
+							<span>Username</span>
+							<input
+								type="text"
+								name="username"
+								value={ username }
+								placeholder="e.g. baris"
+								autocomplete="username"
+								required
+								autofocus
+								class="control-input auth-input"
+							/>
+						</label>
+						<label class="auth-field">
+							<span>Password</span>
+							<input
+								type="password"
+								name="password"
+								placeholder="••••••••"
+								autocomplete="current-password"
+								required
+								class="control-input auth-input"
+							/>
+						</label>
+						<button type="submit" class="btn btn-primary auth-submit">Sign In</button>
+					</form>
+
+					<div class="auth-footer">
+						<span class="ro-badge">Read-Only on K8s</span>
+						<span>Accounts are managed by your KubeNotes Admin.</span>
+					</div>
+				</div>
+			</main>
+		</body>
+	</html>
+}
+
+templ SetupPage(errMsg, username string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>Initial Admin Setup — KubeNotes</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+		</head>
+		<body class="auth-body">
+			<main class="auth-shell">
+				<div class="auth-card">
+					<div class="auth-brand">
+						<div class="brand-logo" style="width: 36px; height: 36px; font-size: 15px;">KN</div>
+						<div>
+							<h1 class="auth-title">Welcome to KubeNotes</h1>
+							<div class="auth-sub">Create the first Admin account to get started</div>
+						</div>
+					</div>
+
+					<div class="setup-notice">
+						This one-time setup locks automatically once the first Admin account is created. From there, you can create accounts for your <strong>Engineers</strong> and <strong>IT Support</strong> team.
+					</div>
+
+					if errMsg != "" {
+						<div class="alert-banner">{ errMsg }</div>
+					}
+
+					<form method="POST" action="/setup" class="auth-form">
+						<label class="auth-field">
+							<span>Admin Username</span>
+							<input
+								type="text"
+								name="username"
+								value={ username }
+								placeholder="e.g. baris"
+								autocomplete="username"
+								required
+								autofocus
+								class="control-input auth-input"
+							/>
+						</label>
+						<label class="auth-field">
+							<span>Display Name</span>
+							<input
+								type="text"
+								name="display_name"
+								placeholder="e.g. Baris"
+								class="control-input auth-input"
+							/>
+						</label>
+						<label class="auth-field">
+							<span>Password (min 8 characters)</span>
+							<input
+								type="password"
+								name="password"
+								minlength="8"
+								autocomplete="new-password"
+								required
+								class="control-input auth-input"
+							/>
+						</label>
+						<label class="auth-field">
+							<span>Confirm Password</span>
+							<input
+								type="password"
+								name="confirm_password"
+								minlength="8"
+								autocomplete="new-password"
+								required
+								class="control-input auth-input"
+							/>
+						</label>
+						<button type="submit" class="btn btn-primary auth-submit">Create Admin Account</button>
+					</form>
+				</div>
+			</main>
+		</body>
+	</html>
+}

@@ -43,6 +43,8 @@ type MapStageData struct {
 	ShowSystem         bool
 	HiddenSystemCount  int
 	SimpleMode         bool
+	CanUseK8sMode      bool
+	CanWriteNotes      bool
 	SearchQuery        string
 	Now                time.Time
 }
@@ -90,13 +92,20 @@ templ MapPage(data MapPageData) {
 							<a href={ templ.SafeURL(mapURL(data.Stage.SelectedNS, data.Stage.ShowSystem, data.Stage.SimpleMode, "")) } class="hud-tab active">
 								◉ Map
 							</a>
-							<a href={ templ.SafeURL(resourceNavURL(domain.KindDeployment, data.Stage.SelectedNS)) } class="hud-tab">
-								☰ Table
-							</a>
+							if data.Shell.CurrentUser.CanUseK8sMode() {
+								<a href={ templ.SafeURL(resourceNavURL(domain.KindDeployment, data.Stage.SelectedNS)) } class="hud-tab">
+									☰ Table
+								</a>
+							}
 							<a href={ templ.SafeURL(notesNavURL(data.Stage.SelectedNS)) } class="hud-tab">
 								✎ All Notes
 								<span class="hud-tab-count">{ fmt.Sprintf("%d", data.Shell.TotalNotes) }</span>
 							</a>
+							if data.Shell.CurrentUser.CanManageUsers() {
+								<a href="/admin/users" class="hud-tab">
+									⚙ Users
+								</a>
+							}
 						</nav>
 					</div>
 
@@ -150,22 +159,7 @@ templ MapPage(data MapPageData) {
 							<button type="submit" class="btn" title="Refresh cluster status">↻</button>
 						</form>
 
-						<form
-							class="author-box"
-							hx-post="/ui/author"
-							hx-swap="none"
-							hx-trigger="change delay:300ms"
-						>
-							<label for="map-author">Name</label>
-							<input
-								id="map-author"
-								name="author"
-								type="text"
-								value={ data.Shell.Author }
-								placeholder="your-name"
-								class="author-input"
-							/>
-						</form>
+						@UserHeaderMenu(data.Shell.CurrentUser)
 						<span id="map-loading" class="htmx-indicator">Syncing…</span>
 					</div>
 				</header>
@@ -249,46 +243,48 @@ templ MapStage(stage MapStageData) {
 		</div>
 
 		<div class="stage-actions">
-			<!-- Plain-English Support Mode vs K8s Mode toggle -->
-			<div class="mode-toggle" role="group" aria-label="Language mode">
-				<button
-					type="button"
-					class={ "mode-pill", templ.KV("active", stage.SimpleMode) }
-					hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, true, stage.SearchQuery) }
-					hx-target="#bubble-stage"
-					hx-swap="innerHTML"
-					title="Plain-English labels for IT Support & beginners"
-				>
-					Simple
-				</button>
-				<button
-					type="button"
-					class={ "mode-pill", templ.KV("active", !stage.SimpleMode) }
-					hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, false, stage.SearchQuery) }
-					hx-target="#bubble-stage"
-					hx-swap="innerHTML"
-					title="Technical Kubernetes terminology"
-				>
-					K8s
-				</button>
-			</div>
+			if stage.CanUseK8sMode {
+				<!-- Plain-English Support Mode vs K8s Mode toggle (Engineers & Admins) -->
+				<div class="mode-toggle" role="group" aria-label="Language mode">
+					<button
+						type="button"
+						class={ "mode-pill", templ.KV("active", stage.SimpleMode) }
+						hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, true, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+						title="Plain-English labels for IT Support & beginners"
+					>
+						Simple
+					</button>
+					<button
+						type="button"
+						class={ "mode-pill", templ.KV("active", !stage.SimpleMode) }
+						hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, false, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+						title="Technical Kubernetes terminology"
+					>
+						K8s
+					</button>
+				</div>
 
-			<!-- Hide/Show Internal System Namespaces toggle -->
-			if stage.HiddenSystemCount > 0 {
-				<button
-					type="button"
-					class={ "btn", templ.KV("btn-active-toggle", stage.ShowSystem) }
-					hx-get={ mapUIURL(stage.SelectedNS, !stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
-					hx-target="#bubble-stage"
-					hx-swap="innerHTML"
-					title="Show or hide internal Kubernetes system namespaces (kube-system, etc.)"
-				>
-					if stage.ShowSystem {
-						⚙ System: Shown
-					} else {
-						⚙ System ({ fmt.Sprintf("%d", stage.HiddenSystemCount) } hidden)
-					}
-				</button>
+				<!-- Hide/Show Internal System Namespaces toggle -->
+				if stage.HiddenSystemCount > 0 {
+					<button
+						type="button"
+						class={ "btn", templ.KV("btn-active-toggle", stage.ShowSystem) }
+						hx-get={ mapUIURL(stage.SelectedNS, !stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
+						hx-target="#bubble-stage"
+						hx-swap="innerHTML"
+						title="Show or hide internal Kubernetes system namespaces (kube-system, etc.)"
+					>
+						if stage.ShowSystem {
+							⚙ System: Shown
+						} else {
+							⚙ System ({ fmt.Sprintf("%d", stage.HiddenSystemCount) } hidden)
+						}
+					</button>
+				}
 			}
 
 			<button

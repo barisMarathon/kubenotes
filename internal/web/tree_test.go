@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/barisMarathon/kubenotes/internal/domain"
 	"github.com/barisMarathon/kubenotes/internal/k8s"
 	"github.com/barisMarathon/kubenotes/internal/store/sqlite"
 )
@@ -65,18 +66,23 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	defer st.Close()
-	srv := NewServer(inspector, st, nil)
+	cookie := seedUserAndCookie(t, st, "baris", "baris", domain.RoleAdmin)
+	srv := NewServer(inspector, st, st, nil)
 
 	// 1. Root redirects to /map.
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/map" {
 		t.Fatalf("GET / expected redirect to /map, got %d -> %q", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// 2. Cluster Bubble Map: namespaces float freely (NO data-bounds-box), kube-system hidden by default, Healthy strip shown.
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/map", nil))
+	req = httptest.NewRequest(http.MethodGet, "/map", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /map status = %d", rec.Code)
 	}
@@ -108,7 +114,9 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 
 	// 3. Toggling ?sys=1 reveals kube-system.
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/map?sys=1", nil))
+	req = httptest.NewRequest(http.MethodGet, "/ui/map?sys=1", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-drag-id="ns:kube-system"`) {
 		t.Fatalf("expected kube-system when sys=1, status=%d", rec.Code)
 	}
@@ -121,8 +129,9 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		"display_name": {"Card Payment Service"},
 		"description":  {"Handles online checkout"},
 	}
-	req := httptest.NewRequest(http.MethodPost, "/ui/profile", strings.NewReader(profForm.Encode()))
+	req = httptest.NewRequest(http.MethodPost, "/ui/profile", strings.NewReader(profForm.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -136,7 +145,6 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 		"owner_kind":      {"deployments"},
 		"owner_name":      {"billing"},
 		"link_owner":      {"true"},
-		"author":          {"baris"},
 		"severity":        {"incident"},
 		"status":          {"investigating"},
 		"support_message": {"Checkout is slow — tell customers to retry in 10 mins."},
@@ -144,6 +152,7 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 	}
 	req = httptest.NewRequest(http.MethodPost, "/ui/notes", strings.NewReader(noteForm.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -154,6 +163,7 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 	// with Friendly Name, Active Issues strip, and Support Message!
 	req = httptest.NewRequest(http.MethodGet, "/ui/map?ns=staging", nil)
 	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -180,12 +190,16 @@ func TestBubbleMapSubtreeNavigationAndNoteBadges(t *testing.T) {
 
 	// 6. Resolving the incident clears the Active Issues strip back to All Systems Healthy!
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ui/notes/1/status?status=resolved", nil))
+	req = httptest.NewRequest(http.MethodPost, "/ui/notes/1/status?status=resolved", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /ui/notes/1/status status = %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/map?ns=staging", nil))
+	req = httptest.NewRequest(http.MethodGet, "/ui/map?ns=staging", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if !strings.Contains(rec.Body.String(), "All Systems Healthy") {
 		t.Fatalf("expected All Systems Healthy after resolving incident")
 	}

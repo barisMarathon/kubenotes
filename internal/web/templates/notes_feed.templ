@@ -62,6 +62,7 @@ templ NotesFeedPage(data NotesFeedData) {
 					hx-trigger="keyup changed delay:200ms, search"
 				/>
 			</form>
+			@UserHeaderMenu(data.Shell.CurrentUser)
 		</header>
 		<main class="workspace-body">
 			<div id="notes-feed-wrap">

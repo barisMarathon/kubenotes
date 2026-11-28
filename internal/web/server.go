@@ -30,18 +30,20 @@ const (
 type Server struct {
 	inspector k8s.Inspector
 	notes     store.NoteStore
+	users     store.UserStore
 	logger    *slog.Logger
 	mux       *http.ServeMux
 }
 
-// NewServer constructs an HTTP handler wired to a read-only K8s Inspector and NoteStore.
-func NewServer(inspector k8s.Inspector, notes store.NoteStore, logger *slog.Logger) *Server {
+// NewServer constructs an HTTP handler wired to a read-only K8s Inspector, NoteStore, and UserStore.
+func NewServer(inspector k8s.Inspector, notes store.NoteStore, users store.UserStore, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	s := &Server{
 		inspector: inspector,
 		notes:     notes,
+		users:     users,
 		logger:    logger,
 		mux:       http.NewServeMux(),
 	}
@@ -54,6 +56,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
+	opsRoles := []domain.Role{domain.RoleAdmin, domain.RoleEngineer}
+	adminOnly := []domain.Role{domain.RoleAdmin}
+
 	// Embedded static assets (CSS + vendored HTMX — air-gap ready).
 	staticSub, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -61,41 +66,56 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 
-	// Health / probes.
+	// Health / probes (always unauthenticated for Kubernetes liveness/readiness).
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleHealthz)
 
-	// Full-page views (Main Bubble Map + FreeLens Table + Team Notes Feed).
-	s.mux.HandleFunc("GET /{$}", s.handleRoot)
-	s.mux.HandleFunc("GET /map", s.handleMapPage)
-	s.mux.HandleFunc("GET /resources/{kind}", s.handleResourcesPage)
-	s.mux.HandleFunc("GET /notes", s.handleNotesFeedPage)
+	// Authentication & one-time initial Admin setup.
+	s.mux.HandleFunc("GET /setup", s.handleSetupPage)
+	s.mux.HandleFunc("POST /setup", s.handleSetupSubmit)
+	s.mux.HandleFunc("GET /login", s.handleLoginPage)
+	s.mux.HandleFunc("POST /login", s.handleLoginSubmit)
+	s.mux.HandleFunc("POST /logout", s.handleLogout)
 
-	// HTMX fragments.
-	s.mux.HandleFunc("GET /ui/map", s.handleMapFragment)
-	s.mux.HandleFunc("GET /ui/resources/{kind}", s.handleResourcesTableFragment)
-	s.mux.HandleFunc("GET /ui/notes-feed", s.handleNotesFeedFragment)
-	s.mux.HandleFunc("GET /ui/drawer/close", s.handleDrawerClose)
-	s.mux.HandleFunc("GET /ui/drawer/{kind}/{namespace}/{name}", s.handleResourceDrawer)
-	s.mux.HandleFunc("POST /ui/notes", s.handleCreateNoteUI)
-	s.mux.HandleFunc("GET /ui/notes/{id}/edit", s.handleEditNoteFormUI)
-	s.mux.HandleFunc("GET /ui/notes/{id}/card", s.handleNoteCardUI)
-	s.mux.HandleFunc("PUT /ui/notes/{id}", s.handleUpdateNoteUI)
-	s.mux.HandleFunc("POST /ui/notes/{id}/pin", s.handleTogglePinUI)
-	s.mux.HandleFunc("POST /ui/notes/{id}/status", s.handleSetNoteStatusUI)
-	s.mux.HandleFunc("DELETE /ui/notes/{id}", s.handleDeleteNoteUI)
-	s.mux.HandleFunc("POST /ui/profile", s.handleUpsertProfileUI)
-	s.mux.HandleFunc("POST /ui/author", s.handleSetAuthorCookie)
+	// Full-page views.
+	s.mux.HandleFunc("GET /{$}", s.requireAuth(s.handleRoot))
+	s.mux.HandleFunc("GET /map", s.requireAuth(s.handleMapPage))
+	s.mux.HandleFunc("GET /notes", s.requireAuth(s.handleNotesFeedPage))
+	s.mux.HandleFunc("GET /resources/{kind}", s.requireRole(opsRoles, s.handleResourcesPage))
 
-	// Versioned JSON API (read-only K8s + team notes CRUD — ready for future FreeLens extension).
-	s.mux.HandleFunc("GET /api/v1/health", s.handleAPIHealth)
-	s.mux.HandleFunc("GET /api/v1/kinds", s.handleAPIKinds)
-	s.mux.HandleFunc("GET /api/v1/resources/{kind}", s.handleAPIListResources)
-	s.mux.HandleFunc("GET /api/v1/resources/{kind}/{namespace}/{name}", s.handleAPIGetResource)
-	s.mux.HandleFunc("GET /api/v1/notes", s.handleAPIListNotes)
-	s.mux.HandleFunc("POST /api/v1/notes", s.handleAPICreateNote)
-	s.mux.HandleFunc("PUT /api/v1/notes/{id}", s.handleAPIUpdateNote)
-	s.mux.HandleFunc("DELETE /api/v1/notes/{id}", s.handleAPIDeleteNote)
+	// Admin user management (Admin only).
+	s.mux.HandleFunc("GET /admin/users", s.requireRole(adminOnly, s.handleAdminUsersPage))
+	s.mux.HandleFunc("POST /admin/users", s.requireRole(adminOnly, s.handleAdminCreateUser))
+	s.mux.HandleFunc("POST /admin/users/{id}/role", s.requireRole(adminOnly, s.handleAdminUpdateUserRole))
+	s.mux.HandleFunc("POST /admin/users/{id}/toggle", s.requireRole(adminOnly, s.handleAdminToggleUserActive))
+	s.mux.HandleFunc("POST /admin/users/{id}/password", s.requireRole(adminOnly, s.handleAdminResetPassword))
+	s.mux.HandleFunc("DELETE /admin/users/{id}", s.requireRole(adminOnly, s.handleAdminDeleteUser))
+
+	// HTMX fragments (read views: all authenticated roles; note/profile mutations & K8s tables: Engineers & Admins).
+	s.mux.HandleFunc("GET /ui/map", s.requireAuth(s.handleMapFragment))
+	s.mux.HandleFunc("GET /ui/notes-feed", s.requireAuth(s.handleNotesFeedFragment))
+	s.mux.HandleFunc("GET /ui/drawer/close", s.requireAuth(s.handleDrawerClose))
+	s.mux.HandleFunc("GET /ui/drawer/{kind}/{namespace}/{name}", s.requireAuth(s.handleResourceDrawer))
+	s.mux.HandleFunc("GET /ui/notes/{id}/card", s.requireAuth(s.handleNoteCardUI))
+
+	s.mux.HandleFunc("GET /ui/resources/{kind}", s.requireRole(opsRoles, s.handleResourcesTableFragment))
+	s.mux.HandleFunc("POST /ui/notes", s.requireRole(opsRoles, s.handleCreateNoteUI))
+	s.mux.HandleFunc("GET /ui/notes/{id}/edit", s.requireRole(opsRoles, s.handleEditNoteFormUI))
+	s.mux.HandleFunc("PUT /ui/notes/{id}", s.requireRole(opsRoles, s.handleUpdateNoteUI))
+	s.mux.HandleFunc("POST /ui/notes/{id}/pin", s.requireRole(opsRoles, s.handleTogglePinUI))
+	s.mux.HandleFunc("POST /ui/notes/{id}/status", s.requireRole(opsRoles, s.handleSetNoteStatusUI))
+	s.mux.HandleFunc("DELETE /ui/notes/{id}", s.requireRole(opsRoles, s.handleDeleteNoteUI))
+	s.mux.HandleFunc("POST /ui/profile", s.requireRole(opsRoles, s.handleUpsertProfileUI))
+
+	// Versioned JSON API (read endpoints: authenticated; write endpoints: Engineers & Admins).
+	s.mux.HandleFunc("GET /api/v1/health", s.requireAuth(s.handleAPIHealth))
+	s.mux.HandleFunc("GET /api/v1/kinds", s.requireAuth(s.handleAPIKinds))
+	s.mux.HandleFunc("GET /api/v1/resources/{kind}", s.requireAuth(s.handleAPIListResources))
+	s.mux.HandleFunc("GET /api/v1/resources/{kind}/{namespace}/{name}", s.requireAuth(s.handleAPIGetResource))
+	s.mux.HandleFunc("GET /api/v1/notes", s.requireAuth(s.handleAPIListNotes))
+	s.mux.HandleFunc("POST /api/v1/notes", s.requireRole(opsRoles, s.handleAPICreateNote))
+	s.mux.HandleFunc("PUT /api/v1/notes/{id}", s.requireRole(opsRoles, s.handleAPIUpdateNote))
+	s.mux.HandleFunc("DELETE /api/v1/notes/{id}", s.requireRole(opsRoles, s.handleAPIDeleteNote))
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -110,9 +130,18 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	user, _ := currentUser(r)
 	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
 	showSystem := r.URL.Query().Get("sys") == "1"
 	simpleMode := readSimpleMode(r, w)
+	if !user.CanUseK8sMode() {
+		// IT Support stays in the clean, beginner-friendly Simple View with system plumbing hidden.
+		simpleMode = true
+		showSystem = false
+		if domain.IsSystemNamespace(selectedNS) {
+			selectedNS = ""
+		}
+	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	shell := s.buildShellData(ctx, r, "map", selectedNS, query)
@@ -121,6 +150,8 @@ func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("build bubble map failed", "err", err)
 		shell.ErrorMessage = fmt.Sprintf("Failed to read cluster topology: %v", err)
 	}
+	stage.CanUseK8sMode = user.CanUseK8sMode()
+	stage.CanWriteNotes = user.CanWriteNotes()
 	stage.Now = time.Now().UTC()
 
 	renderTempl(w, r, http.StatusOK, templates.MapPage(templates.MapPageData{
@@ -131,9 +162,17 @@ func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	user, _ := currentUser(r)
 	selectedNS := strings.TrimSpace(r.URL.Query().Get("ns"))
 	showSystem := r.URL.Query().Get("sys") == "1"
 	simpleMode := readSimpleMode(r, w)
+	if !user.CanUseK8sMode() {
+		simpleMode = true
+		showSystem = false
+		if domain.IsSystemNamespace(selectedNS) {
+			selectedNS = ""
+		}
+	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	stage, err := s.buildMapView(ctx, selectedNS, showSystem, simpleMode, query)
@@ -142,6 +181,8 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to read cluster topology: %v", err), http.StatusBadGateway)
 		return
 	}
+	stage.CanUseK8sMode = user.CanUseK8sMode()
+	stage.CanWriteNotes = user.CanWriteNotes()
 	stage.Now = time.Now().UTC()
 
 	if r.Header.Get("HX-Request") == "true" {
@@ -377,20 +418,28 @@ func (s *Server) handleResourceDrawer(w http.ResponseWriter, r *http.Request) {
 	detail.Summary.DisplayName = profile.DisplayName
 	detail.Summary.Description = profile.Description
 
+	user, _ := currentUser(r)
+	simpleMode := readSimpleMode(r, nil)
+	if !user.CanUseK8sMode() {
+		simpleMode = true
+	}
+
 	data := templates.DrawerData{
 		Detail:         detail,
 		KindSpec:       spec,
 		ProfileTarget:  profileTarget,
 		Notes:          notes,
 		InheritedNotes: inherited,
-		DefaultAuthor:  readAuthorCookie(r),
-		SimpleMode:     readSimpleMode(r, nil),
+		DefaultAuthor:  user.Name(),
+		CanWriteNotes:  user.CanWriteNotes(),
+		SimpleMode:     simpleMode,
 		Now:            time.Now().UTC(),
 	}
 	renderTempl(w, r, http.StatusOK, templates.ResourceDrawer(data))
 }
 
 func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form data", http.StatusBadRequest)
 		return
@@ -423,14 +472,10 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 		linkedOwner = formOwnerRef
 	}
 
-	author := strings.TrimSpace(r.FormValue("author"))
-	if author == "" {
-		author = readAuthorCookie(r)
-	}
+	author := user.Name()
 	if author == "" {
 		author = "teammate"
 	}
-	setAuthorCookie(w, author)
 
 	_, createErr := s.notes.Create(r.Context(), domain.CreateNoteInput{
 		Ref:            ref,
@@ -451,7 +496,7 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("HX-Trigger", "notesChanged")
 	}
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, formOwnerRef, notes, author, formErr))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, formOwnerRef, notes, author, user.CanWriteNotes(), formErr))
 }
 
 func (s *Server) handleEditNoteFormUI(w http.ResponseWriter, r *http.Request) {
@@ -487,10 +532,12 @@ func (s *Server) handleNoteCardUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load note", http.StatusInternalServerError)
 		return
 	}
-	renderTempl(w, r, http.StatusOK, templates.NoteCard(note, viewRefFromQuery(r, note.Ref())))
+	user, _ := currentUser(r)
+	renderTempl(w, r, http.StatusOK, templates.NoteCard(note, viewRefFromQuery(r, note.Ref()), user.CanWriteNotes()))
 }
 
 func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "invalid note id", http.StatusBadRequest)
@@ -518,10 +565,11 @@ func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated, viewRefFromQuery(r, updated.Ref())))
+	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated, viewRefFromQuery(r, updated.Ref()), user.CanWriteNotes()))
 }
 
 func (s *Server) handleSetNoteStatusUI(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "invalid note id", http.StatusBadRequest)
@@ -544,10 +592,11 @@ func (s *Server) handleSetNoteStatusUI(w http.ResponseWriter, r *http.Request) {
 	notes := s.listNotesForView(r.Context(), viewRef)
 	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, readAuthorCookie(r), ""))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, user.Name(), user.CanWriteNotes(), ""))
 }
 
 func (s *Server) handleUpsertProfileUI(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form data", http.StatusBadRequest)
 		return
@@ -573,10 +622,11 @@ func (s *Server) handleUpsertProfileUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.ProfileEditorCard(ref, saved.DisplayName, saved.Description, true))
+	renderTempl(w, r, http.StatusOK, templates.ProfileEditorCard(ref, saved.DisplayName, saved.Description, user.CanWriteNotes(), true))
 }
 
 func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "invalid note id", http.StatusBadRequest)
@@ -595,10 +645,11 @@ func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
 	notes := s.listNotesForView(r.Context(), viewRef)
 	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, readAuthorCookie(r), ""))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, user.Name(), user.CanWriteNotes(), ""))
 }
 
 func (s *Server) handleDeleteNoteUI(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "invalid note id", http.StatusBadRequest)
@@ -621,7 +672,7 @@ func (s *Server) handleDeleteNoteUI(w http.ResponseWriter, r *http.Request) {
 	notes := s.listNotesForView(r.Context(), viewRef)
 	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, readAuthorCookie(r), ""))
+	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, user.Name(), user.CanWriteNotes(), ""))
 }
 
 func (s *Server) handleSetAuthorCookie(w http.ResponseWriter, r *http.Request) {
@@ -787,6 +838,11 @@ func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
 			Name:      p.OwnerName,
 		}
 	}
+	user, _ := currentUser(r)
+	author := strings.TrimSpace(p.Author)
+	if author == "" {
+		author = user.Name()
+	}
 	note, err := s.notes.Create(r.Context(), domain.CreateNoteInput{
 		Ref: domain.ResourceRef{
 			Kind:      domain.ResourceKind(p.ResourceKind),
@@ -794,7 +850,7 @@ func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
 			Name:      p.ResourceName,
 		},
 		OwnerRef:       ownerRef,
-		Author:         p.Author,
+		Author:         author,
 		Severity:       domain.ParseSeverity(p.Severity),
 		Status:         domain.ParseNoteStatus(p.Status),
 		SupportMessage: p.SupportMessage,
@@ -870,6 +926,7 @@ func (s *Server) handleAPIDeleteNote(w http.ResponseWriter, r *http.Request) {
 // --- Helpers ---
 
 func (s *Server) buildShellData(ctx context.Context, r *http.Request, activeNav, selectedNS, query string) templates.ShellData {
+	user, _ := currentUser(r)
 	namespaces, _ := s.inspector.ListNamespaces(ctx)
 	counts, _ := s.inspector.ResourceCounts(ctx, selectedNS)
 	if counts == nil {
@@ -880,10 +937,11 @@ func (s *Server) buildShellData(ctx context.Context, r *http.Request, activeNav,
 	return templates.ShellData{
 		ActiveNav:      activeNav,
 		Cluster:        s.inspector.ClusterInfo(ctx),
+		CurrentUser:    user,
 		Namespaces:     namespaces,
 		SelectedNS:     selectedNS,
 		SearchQuery:    query,
-		Author:         readAuthorCookie(r),
+		Author:         user.Name(),
 		ResourceCounts: counts,
 		TotalNotes:     totalNotes,
 	}

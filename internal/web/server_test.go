@@ -19,7 +19,7 @@ import (
 	"github.com/barisMarathon/kubenotes/internal/store/sqlite"
 )
 
-func newTestServer(t *testing.T) *Server {
+func newTestServer(t *testing.T) (*Server, *http.Cookie) {
 	t.Helper()
 	replicas := int32(1)
 	cs := fake.NewSimpleClientset(
@@ -60,15 +60,18 @@ func newTestServer(t *testing.T) *Server {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return NewServer(inspector, st, nil)
+	cookie := seedUserAndCookie(t, st, "baris", "baris", domain.RoleAdmin)
+	return NewServer(inspector, st, st, nil), cookie
 }
 
 func TestHTMXResourceWorkflow(t *testing.T) {
-	srv := newTestServer(t)
+	srv, cookie := newTestServer(t)
 
 	// 1. Render Deployments page.
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resources/deployments", nil))
+	req := httptest.NewRequest(http.MethodGet, "/resources/deployments", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /resources/deployments status = %d", rec.Code)
 	}
@@ -81,14 +84,14 @@ func TestHTMXResourceWorkflow(t *testing.T) {
 		"kind":      {"deployments"},
 		"namespace": {"staging"},
 		"name":      {"billing"},
-		"author":    {"baris"},
 		"severity":  {"runbook"},
 		"tags":      {"billing, oncall"},
 		"body":      {"Always verify webhook queue before restarting."},
 		"pinned":    {"true"},
 	}
-	req := httptest.NewRequest(http.MethodPost, "/ui/notes", strings.NewReader(form.Encode()))
+	req = httptest.NewRequest(http.MethodPost, "/ui/notes", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -103,7 +106,9 @@ func TestHTMXResourceWorkflow(t *testing.T) {
 
 	// 3. Open child Pod drawer and verify inherited Deployment note appears!
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/drawer/pods/staging/billing-abc123-xyz", nil))
+	req = httptest.NewRequest(http.MethodGet, "/ui/drawer/pods/staging/billing-abc123-xyz", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET pod drawer status = %d", rec.Code)
 	}
@@ -153,7 +158,8 @@ func TestPodNoteSurvivesPodDeletionAndRecreation(t *testing.T) {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	defer st.Close()
-	srv := NewServer(inspector, st, nil)
+	cookie := seedUserAndCookie(t, st, "baris", "baris", domain.RoleEngineer)
+	srv := NewServer(inspector, st, st, nil)
 
 	// 1. User writes a note on old Pod with default link_owner=true (tracked on Deployment).
 	form := url.Values{
@@ -163,12 +169,12 @@ func TestPodNoteSurvivesPodDeletionAndRecreation(t *testing.T) {
 		"owner_kind": {"deployments"},
 		"owner_name": {"checkout"},
 		"link_owner": {"true"},
-		"author":     {"baris"},
 		"severity":   {"incident"},
 		"body":       {"OOMKilled during nightly batch sync — bump memory limit to 512Mi."},
 	}
 	req := httptest.NewRequest(http.MethodPost, "/ui/notes", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -197,14 +203,18 @@ func TestPodNoteSurvivesPodDeletionAndRecreation(t *testing.T) {
 
 	// 3. Deployment table is marked with the pod's note!
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resources/deployments?ns=payments", nil))
+	req = httptest.NewRequest(http.MethodGet, "/resources/deployments?ns=payments", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "note-pill-incident") {
 		t.Fatalf("expected Deployment table to be marked with incident note pill, status=%d", rec.Code)
 	}
 
 	// 4. Deployment drawer displays the pod-originated note with origin badge!
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/drawer/deployments/payments/checkout", nil))
+	req = httptest.NewRequest(http.MethodGet, "/ui/drawer/deployments/payments/checkout", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	depBody := rec.Body.String()
 	if !strings.Contains(depBody, "OOMKilled during nightly batch sync") || !strings.Contains(depBody, "from pod/checkout-7df9c6-old11") {
 		t.Fatalf("expected Deployment drawer to show pod-originated note with origin chip")
@@ -212,7 +222,9 @@ func TestPodNoteSurvivesPodDeletionAndRecreation(t *testing.T) {
 
 	// 5. Pods table marks the newly recreated Pod with carried-over workload badge!
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resources/pods?ns=payments", nil))
+	req = httptest.NewRequest(http.MethodGet, "/resources/pods?ns=payments", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	podTable := rec.Body.String()
 	if !strings.Contains(podTable, "checkout-7df9c6-new99") || !strings.Contains(podTable, "note-pill-workload") {
 		t.Fatalf("expected recreated Pod in table to show carried-over workload badge")
@@ -220,7 +232,9 @@ func TestPodNoteSurvivesPodDeletionAndRecreation(t *testing.T) {
 
 	// 6. Newly recreated Pod drawer displays the note taken on the deleted old Pod!
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/drawer/pods/payments/checkout-7df9c6-new99", nil))
+	req = httptest.NewRequest(http.MethodGet, "/ui/drawer/pods/payments/checkout-7df9c6-new99", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	newPodDrawer := rec.Body.String()
 	if !strings.Contains(newPodDrawer, "OOMKilled during nightly batch sync") || !strings.Contains(newPodDrawer, "from pod/checkout-7df9c6-old11") {
 		t.Fatalf("expected recreated Pod drawer to surface note from deleted Pod")
@@ -228,11 +242,13 @@ func TestPodNoteSurvivesPodDeletionAndRecreation(t *testing.T) {
 }
 
 func TestJSONAPIV1NotesAndReadOnlyHealth(t *testing.T) {
-	srv := newTestServer(t)
+	srv, cookie := newTestServer(t)
 
 	// Health check confirms readOnly: true.
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/health status = %d", rec.Code)
 	}
@@ -247,7 +263,9 @@ func TestJSONAPIV1NotesAndReadOnlyHealth(t *testing.T) {
 	// Create note via JSON API.
 	payload := `{"resourceKind":"namespaces","resourceName":"staging","author":"alice","severity":"warning","tags":["env"],"body":"Shared staging namespace - notify #dev before load tests."}`
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewBufferString(payload)))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewBufferString(payload))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/notes status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -261,7 +279,9 @@ func TestJSONAPIV1NotesAndReadOnlyHealth(t *testing.T) {
 
 	// Verify note stats appear on /api/v1/resources/namespaces.
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/resources/namespaces", nil))
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources/namespaces", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"noteCount":1`) {
 		t.Fatalf("expected noteCount:1 on namespaces API response: status=%d body=%s", rec.Code, rec.Body.String())
 	}
