@@ -122,6 +122,10 @@ func TestPublicDemoViewWelcomesNewcomersAndRedactsConfidentialInfo(t *testing.T)
 		"payments", "argocd", "GitOps CD",
 		`href="https://github.com/barisMarathon"`,
 		`href="/login"`,
+		`rel="manifest" href="/manifest.webmanifest"`,
+		`id="btn-dismiss-hero"`,
+		`data-toggle-panel="filter"`,
+		`data-pwa-install`,
 	} {
 		if !strings.Contains(landing, want) {
 			t.Fatalf("expected %q on public demo landing page", want)
@@ -208,5 +212,22 @@ func TestPublicDemoViewWelcomesNewcomersAndRedactsConfidentialInfo(t *testing.T)
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/map" {
 		t.Fatalf("authenticated GET / expected 302 -> /map, got %d -> %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 6. PWA manifest, root service worker, and Apple touch icon are publicly reachable for phone install.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "application/manifest+json") || !strings.Contains(rec.Body.String(), `"display": "standalone"`) {
+		t.Fatalf("expected valid PWA manifest at /manifest.webmanifest, status=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") || !strings.Contains(rec.Body.String(), "kubenotes-shell") {
+		t.Fatalf("expected root service worker at /sw.js, status=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/apple-touch-icon.png", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || rec.Body.Len() < 1000 {
+		t.Fatalf("expected PNG apple-touch-icon, status=%d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
 	}
 }

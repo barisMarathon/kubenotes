@@ -22,6 +22,19 @@ type ShellData struct {
 	ErrorMessage   string
 }
 
+templ PWAHead() {
+	<meta name="theme-color" content="#0d1118"/>
+	<meta name="mobile-web-app-capable" content="yes"/>
+	<meta name="apple-mobile-web-app-capable" content="yes"/>
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+	<meta name="apple-mobile-web-app-title" content="KubeNotes"/>
+	<link rel="manifest" href="/manifest.webmanifest"/>
+	<link rel="icon" type="image/svg+xml" href="/static/icon.svg"/>
+	<link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png"/>
+	<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png"/>
+	<script src="/static/pwa.js" defer></script>
+}
+
 templ Layout(data ShellData, title string) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -29,6 +42,7 @@ templ Layout(data ShellData, title string) {
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
 			<title>{ title } — KubeNotes</title>
+			@PWAHead()
 			<link rel="stylesheet" href="/static/app.css"/>
 			<script src="/static/htmx.min.js"></script>
 		</head>
