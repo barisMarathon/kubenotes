@@ -1060,6 +1060,30 @@
   border-color: rgba(255, 255, 255, 0.14);
 }
 
+.demo-creator-link {
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.09);
+  border-color: rgba(56, 189, 248, 0.28);
+  color: #bae6fd;
+  font-size: 12px;
+}
+
+.demo-creator-link:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(125, 211, 252, 0.55);
+  color: #fff;
+}
+
+.demo-showcase-note {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  color: #fde68a;
+  font-size: 12px;
+}
+
 .demo-hero-strip {
   display: flex;
   align-items: center;

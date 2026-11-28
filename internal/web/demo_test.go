@@ -32,6 +32,10 @@ func TestPublicDemoViewWelcomesNewcomersAndRedactsConfidentialInfo(t *testing.T)
 			ObjectMeta: metav1.ObjectMeta{Name: "argocd"},
 			Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
 		},
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: "tailscale"},
+			Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
+		},
 		&appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "payments"},
 			Spec: appsv1.DeploymentSpec{
@@ -67,7 +71,12 @@ func TestPublicDemoViewWelcomesNewcomersAndRedactsConfidentialInfo(t *testing.T)
 		},
 		&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "argocd-server-1", Namespace: "argocd"},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "argocd", Image: "argocd:latest"}}},
+			Spec:       corev1.PodSpec{NodeName: "k3s-prod-worker-01", Containers: []corev1.Container{{Name: "argocd", Image: "quay.io/argoproj/argocd:v2.13.99"}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.244.8.88"},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "tailscale-operator-1", Namespace: "tailscale"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "ts", Image: "tailscale/k8s-operator:latest"}}},
 			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 		},
 	)
@@ -108,17 +117,23 @@ func TestPublicDemoViewWelcomesNewcomersAndRedactsConfidentialInfo(t *testing.T)
 		t.Fatalf("unauthenticated GET / expected 200 demo landing page, got %d", rec.Code)
 	}
 	landing := rec.Body.String()
-	for _, want := range []string{"Welcome to KubeNotes", "LIVE PREVIEW", "Sign In", "NAMESPACE", "payments", `href="/login"`} {
+	for _, want := range []string{
+		"Welcome to KubeNotes", "LIVE PREVIEW", "Sign In", "NAMESPACE",
+		"payments", "argocd", "GitOps CD",
+		`href="https://github.com/barisMarathon"`,
+		`href="/login"`,
+	} {
 		if !strings.Contains(landing, want) {
 			t.Fatalf("expected %q on public demo landing page", want)
 		}
 	}
-	// Infrastructure namespaces & confidential data must NEVER appear on landing page.
+	// Hidden infrastructure namespaces & confidential data must NEVER appear on landing page.
 	for _, forbidden := range []string{
-		"kube-system", "argocd", "prod-secret-cluster",
+		"kube-system", "tailscale", "prod-secret-cluster",
 		"CONFIDENTIAL_INCIDENT_NOTE_DO_NOT_LEAK", "CONFIDENTIAL_SUPPORT_MSG",
 		"CONFIDENTIAL_ALIAS", "CONFIDENTIAL_DESCRIPTION",
-		"10.244.9.99", "k3s-prod-worker-01", "private.registry.internal",
+		"10.244.9.99", "10.244.8.88", "k3s-prod-worker-01",
+		"private.registry.internal", "quay.io/argoproj/argocd:v2.13.99",
 		"secret-team", "secret-vault-role", "secret-sa",
 	} {
 		if strings.Contains(landing, forbidden) {
@@ -164,16 +179,26 @@ func TestPublicDemoViewWelcomesNewcomersAndRedactsConfidentialInfo(t *testing.T)
 		}
 	}
 
-	// 4. Hidden infrastructure namespaces cannot be probed via /ui/demo/preview or /ui/demo?ns=argocd.
+	// 4. Argo CD showcase pod preview shows GitOps role note without leaking image tag, IP, or node!
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/demo/preview/pods/argocd/argocd-server-1", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "GitOps continuous delivery") {
+		t.Fatalf("expected Argo CD GitOps showcase preview, status=%d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "v2.13.99") || strings.Contains(rec.Body.String(), "10.244.8.88") {
+		t.Fatalf("Argo CD preview leaked container image tag or Pod IP")
+	}
+
+	// 5. Hidden security/networking namespaces (tailscale, kube-system) cannot be probed.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/demo/preview/pods/tailscale/tailscale-operator-1", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for hidden namespace preview, got %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/demo?ns=argocd", nil))
-	if strings.Contains(rec.Body.String(), "argocd-server-1") {
-		t.Fatalf("hidden namespace argocd pods must not be exposed via ?ns=argocd")
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/demo?ns=tailscale", nil))
+	if strings.Contains(rec.Body.String(), "tailscale-operator-1") {
+		t.Fatalf("hidden namespace tailscale pods must not be exposed via ?ns=tailscale")
 	}
 
 	// 5. Authenticated users visiting / still redirect cleanly straight to /map.

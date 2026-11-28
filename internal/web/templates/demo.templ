@@ -19,14 +19,15 @@ type DemoPodNode struct {
 
 // DemoNamespaceNode holds ONLY safe, non-confidential Kubernetes namespace preview fields.
 type DemoNamespaceNode struct {
-	Name       string
-	Palette    string
-	SizePx     int
-	Status     string
-	StatusTone string
-	Age        string
-	PodCount   int
-	Pods       []DemoPodNode
+	Name         string
+	Palette      string
+	SizePx       int
+	Status       string
+	StatusTone   string
+	Age          string
+	ShowcaseNote string
+	PodCount     int
+	Pods         []DemoPodNode
 }
 
 // DemoStageData powers the public live cluster preview map (Kubernetes terms only, zero notes/secrets).
@@ -56,6 +57,7 @@ type DemoPreviewData struct {
 	StatusTone   string
 	Ready        string
 	Age          string
+	ShowcaseNote string
 	PodCount     int
 }
 
@@ -127,6 +129,16 @@ templ DemoPage(data DemoPageData) {
 							/>
 							<button type="submit" class="btn" title="Refresh live cluster state">↻</button>
 						</form>
+
+						<a
+							href="https://github.com/barisMarathon"
+							target="_blank"
+							rel="noopener noreferrer"
+							class="btn demo-creator-link"
+							title="Created by barisMarathon on GitHub"
+						>
+							by <strong>barisMarathon</strong>
+						</a>
 
 						<a
 							href="https://github.com/barisMarathon/kubenotes"
@@ -289,6 +301,9 @@ templ DemoClusterView(stage DemoStageData) {
 					>
 						<span class="orb-kind">NAMESPACE</span>
 						<span class="orb-name">{ ns.Name }</span>
+						if ns.Name == "argocd" {
+							<span class="orb-sub-notes">GitOps CD</span>
+						}
 						<span class="orb-stats">
 							<span class={ dotClass(ns.StatusTone) }></span>
 							<span>{ fmt.Sprintf("%d pod(s)", ns.PodCount) }</span>
@@ -317,7 +332,12 @@ templ DemoNamespacePodsView(ns DemoNamespaceNode) {
 		<div class="ns-membrane-header" data-bounds-header="true">
 			<div class="ns-membrane-title">
 				<span class={ "legend-orb-dot " + ns.Palette }></span>
-				<h2>{ ns.Name }</h2>
+				<div>
+					<h2>{ ns.Name }</h2>
+					if ns.ShowcaseNote != "" {
+						<div class="ns-membrane-desc">{ ns.ShowcaseNote }</div>
+					}
+				</div>
 				<span class={ statusClass(ns.StatusTone) }>
 					<span class={ dotClass(ns.StatusTone) }></span>
 					{ ns.Status }
@@ -427,6 +447,11 @@ templ DemoPreviewDrawer(p DemoPreviewData) {
 					<div class="kv-key">Age</div>
 					<div class="kv-val">{ p.Age }</div>
 				</div>
+				if p.ShowcaseNote != "" {
+					<div class="demo-showcase-note">
+						<strong>Role in this cluster:</strong> { p.ShowcaseNote }
+					</div>
+				}
 			</section>
 
 			<section class="demo-lock-card">
