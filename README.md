@@ -1,65 +1,104 @@
+<div align="center">
+
+<img src="internal/web/static/icon.svg" alt="KubeNotes" width="84" height="84" />
+
 # KubeNotes
 
-**KubeNotes** is a strictly read-only, team-shared Kubernetes note-taking web application built with **Go + Templ + HTMX** and styled after **FreeLens**.
+### **Pods restart. Your team's knowledge shouldn't.**
 
-Deploy KubeNotes into your Kubernetes cluster to let your team attach shared runbooks, incident notes, warnings, and operational context directly to Kubernetes resources without granting any mutation permissions to the cluster.
+A strictly read-only, interactive bubble map and shared team notebook for Kubernetes — built so Engineers and IT Support see the same live truth without digging through Slack threads.
 
-## Core Design Principles
+<p>
+  <a href="#21-second-product-tour"><strong>▶ Watch 1080p Tour (with Audio)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="docs/TECHNICAL.md"><strong>Technical &amp; Architecture Docs →</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#try-it-locally"><strong>Try Locally</strong></a>
+</p>
 
-1. **Strictly Read-Only on Kubernetes**
-   - Enforced at **RBAC level**: the `ClusterRole` only allows `get`, `list`, and `watch`.
-   - Enforced at **code level**: `internal/k8s` exposes only read-only inspection methods.
-2. **Team-Shared Notes**
-   - Notes are persisted in the cluster (SQLite on a PersistentVolumeClaim in the prototype, behind a clean `store.NoteStore` interface ready for PostgreSQL).
-   - Notes support authors, severity levels (`info`, `warning`, `incident`, `runbook`), tags, and pinning.
-   - Viewing a Pod also surfaces notes attached to its parent Deployment so team knowledge survives pod restarts and rollouts.
-3. **Upgradable & Extensible**
-   - Resource kinds (`Namespace`, `Deployment`, `Pod`) are registered via `internal/domain` registry, making it straightforward to add Services, Ingresses, StatefulSets, DaemonSets, ConfigMaps, and CRDs.
-   - Includes a versioned JSON API (`/api/v1/...`) alongside the HTMX UI to support a future **FreeLens extension**.
-4. **Zero Host Dependencies**
-   - All `templ generate`, `go test`, `go vet`, and image builds run inside Docker containers.
+<p>
+  <img src="https://img.shields.io/badge/Kubernetes_RBAC-Read--Only_(get%2Flist%2Fwatch)-2ea043?style=flat-square" alt="Read-Only RBAC" />
+  <img src="https://img.shields.io/badge/Stack-Go_%2B_Templ_%2B_HTMX-3d90ce?style=flat-square" alt="Go + Templ + HTMX" />
+  <img src="https://img.shields.io/badge/Mobile-Responsive_%2B_PWA-8b5cf6?style=flat-square" alt="Mobile PWA" />
+  <img src="https://img.shields.io/badge/Host_Dependencies-Zero_(Docker--Only)-0ea5e9?style=flat-square" alt="Zero Host Dependencies" />
+</p>
 
-## Quick Start (Docker + kind)
+</div>
+
+---
+
+## 21-Second Product Tour
+
+https://github.com/user-attachments/assets/bdc41ec9-17e4-4257-9662-c944b027ef97
+
+<sub><em>Turn sound on for the original soundtrack. All cluster names, pod IDs, and note authors shown in the demo are fictional.</em></sub>
+
+---
+
+## Kubernetes forgets. KubeNotes remembers.
+
+Every ops team knows the drill: a pod crashes, an engineer figures out why, drops a note in Slack, and two rollouts later the pod has a brand-new hash and nobody remembers the fix. Meanwhile, IT Support is stuck asking *"is checkout down right now?"*
+
+**KubeNotes** pins runbooks, incident context, warnings, and plain-English support notes directly onto your live Kubernetes **Namespaces**, **Deployments**, and **Pods** — on a visual map anyone on the team can read in seconds.
+
+---
+
+## What Sets KubeNotes Apart
+
+### 1. Your Whole Cluster, as a Live Map
+- **Interactive Bubble Map** — Explore namespaces as free-floating orbs, click into any namespace to see its live pods, drag bubbles to organize your view, or pinch-to-zoom on your phone.
+- **Active Issues Strip** — Failing pods and open incidents surface at the top of the screen; click any alert chip to jump straight into its namespace, spotlight the affected pod, and open its notes.
+- **Installable Phone PWA** — Minimalistic, orientation-aware mobile UI that installs directly onto iOS and Android home screens.
+
+### 2. Notes Stick — Even When Pods Don't
+- **Pod → Deployment Inheritance** — Pin a note to a Deployment and it automatically surfaces on every Pod it owns. When a pod gets evicted, crashes, or rolls out with a new name (`checkout-api-7f9c4-x7k2p` → `-q9m4d`), your team's note is still right there.
+- **Structured Triage** — Tag notes by severity (`info`, `runbook`, `warning`, `incident`), track lifecycle (`open`, `investigating`, `resolved`), pin critical context to the top, and write a dedicated customer-facing **IT Support message**.
+
+### 3. Plain English for IT Support. Full Depth for Engineers.
+- **One-Click Simple Mode** — Translates raw Kubernetes jargon into human-readable status (`CrashLoopBackOff` → **Crashing (Restarting)**, `Running` → **Healthy**) and hides low-level system namespaces by default.
+- **Role-Based Views** — **Engineers & Admins** get both the Bubble Map and a FreeLens-inspired Table View with full metadata and note editing; **IT Support** gets a clean, distraction-free Simple View focused on live status and support guidance.
+
+### 4. Strictly Read-Only. Zero Blast Radius.
+KubeNotes can **never** restart a pod, edit a deployment, or mutate your cluster:
+
+| Allowed (Read-Only) | Blocked Everywhere |
+| :--- | :--- |
+| ✅ `get` &nbsp;·&nbsp; ✅ `list` &nbsp;·&nbsp; ✅ `watch` | ❌ ~~`create`~~ &nbsp;·&nbsp; ❌ ~~`update`~~ &nbsp;·&nbsp; ❌ ~~`patch`~~ &nbsp;·&nbsp; ❌ ~~`delete`~~ |
+
+Enforced at **both** the Kubernetes RBAC `ClusterRole` level and inside the Go Kubernetes client.
+
+---
+
+## Built for Both Sides of Ops
+
+| Role | What they get in KubeNotes |
+| :--- | :--- |
+| **DevOps / SREs** | Bubble Map + FreeLens-style Table View, persistent Deployment/Pod runbooks & incident notes, friendly aliases, and full Kubernetes metadata. |
+| **IT Support** | Instant **Active Issues** status bar, plain-English **Simple Mode**, and engineer-written customer guidance — zero `kubectl` required. |
+| **Visitors / Showcase** | Optional sanitized **Live Preview** (`/demo`) displaying live namespace and pod bubbles while strictly hiding team notes, IPs, nodes, images, and internal infrastructure. |
+
+---
+
+## Try It Locally
+
+Everything runs inside Docker — no local Go or Templ installation required:
 
 ```bash
-# 1. Build the containerized Go + Templ toolchain image
-make tools-image
-
-# 2. Run code generation and unit tests inside Docker
-make test
-
-# 3. Spin up an isolated local kind cluster and deploy KubeNotes
-make kind-up
-make kind-demo
-make kind-deploy
-
-# 4. Access the UI directly via kind NodePort mapping:
-#    http://localhost:30080
-#    (or run `make port-forward` for http://localhost:8080)
+make tools-image && make test
+make kind-up && make kind-demo && make kind-deploy
+# Open http://localhost:30080
 ```
 
-## Deployment
+---
 
-Production runs on the **devops-marathon** k3s cluster via **Argo CD** at `https://kubenotes.devopsdelisi.fun` (reachable only over Tailscale).
+## Technical Documentation
 
-- Production Kubernetes manifests live in [`barisMarathon/devops-marathon-gitops`](https://github.com/barisMarathon/devops-marathon-gitops) under `manifests/kubenotes/`.
-- Every push to `main` runs `.github/workflows/ci.yml` to verify generated Templ code and tests, push `ghcr.io/barismarathon/kubenotes` (`sha-<7>` and `latest`), and bump `newTag:` in `devops-marathon-gitops/manifests/kubenotes/kustomization.yaml`.
-- The `deploy/k8s` and `deploy/kind` directories in this repository are for **local `kind` development only**.
+All engineering, architecture, security, API, and GitOps deployment details live separately so this page stays focused on the product:
 
-## Architecture
+- **[`docs/TECHNICAL.md`](docs/TECHNICAL.md)** — Architecture diagram, repository layout, read-only RBAC & container hardening, role permissions, SQLite persistence & lineage, JSON API v1, Docker + `kind` workflow, and GitOps / Argo CD production deployment.
 
-```text
-cmd/kubenotes/         Entrypoint, config, HTTP server wiring
-internal/
-  domain/              Extensible ResourceKind registry, Resource & Note models
-  store/               Pluggable NoteStore interface
-    sqlite/            Pure-Go SQLite implementation with migrations (WAL mode)
-  k8s/                 Strictly read-only Kubernetes inspector client (in-cluster / kubeconfig / mock)
-  web/                 HTTP router, HTMX fragment handlers, JSON API v1, embedded static assets
-    templates/         Templ components (FreeLens-inspired dark UI)
-    static/            Embedded CSS and vendored HTMX (air-gap friendly)
-deploy/
-  k8s/                 Kustomize manifests (Namespace, read-only RBAC, PVC, Deployment, Service)
-  kind/                Local kind cluster configuration
-  demo/                Sample workloads for local testing
-```
+---
+
+<div align="center">
+  <sub>Built by <a href="https://github.com/barisMarathon"><strong>barisMarathon</strong></a> · Go + Templ + HTMX + SQLite</sub>
+</div>
