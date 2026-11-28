@@ -1,0 +1,22 @@
+# Build artifacts
+bin/
+dist/
+*.db
+*.db-shm
+*.db-wal
+coverage.out
+
+# Generated templ files (kept out of git or committed? We can generate inside Docker build,
+# OR commit them for IDE visibility. Let's NOT ignore *_templ.go so the repo is inspectable,
+# or ignore them? Actually, generating *_templ.go via `make generate` and committing them
+# keeps `go test` working directly without needing templ pre-step.)
+# Local env
+.env
+.env.local
+*.kubeconfig
+kubeconfig*
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

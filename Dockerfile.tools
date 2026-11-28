@@ -1,0 +1,11 @@
+# Reusable containerized Go + Templ toolchain image.
+# Keeps the host machine 100% dependency-free (no Go or Templ installed on host).
+FROM golang:1.24-alpine
+
+RUN apk add --no-cache git ca-certificates
+
+# Install templ CLI matching our go.mod version
+ARG TEMPL_VERSION=v0.3.857
+RUN go install github.com/a-h/templ/cmd/templ@${TEMPL_VERSION}
+
+WORKDIR /src
