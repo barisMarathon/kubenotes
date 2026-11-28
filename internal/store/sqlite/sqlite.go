@@ -135,6 +135,37 @@ CREATE INDEX IF NOT EXISTS idx_notes_status ON notes (status, severity);
 		return err
 	}
 
+	// Migration v4: additive users and sessions tables for role-based login (admin, engineer, support).
+	if err := s.runMigration(4, now, func() error {
+		const authTables = `
+CREATE TABLE IF NOT EXISTS users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE,
+	display_name TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT 'support',
+	password_hash TEXT NOT NULL,
+	active INTEGER NOT NULL DEFAULT 1,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+	token_hash TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL,
+	expires_at TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);
+`
+		_, err := s.db.Exec(authTables)
+		return err
+	}); err != nil {
+		return err
+	}
+
 	return nil
 }
 
