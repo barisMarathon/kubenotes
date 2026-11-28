@@ -8,9 +8,9 @@ GO_BUILD_VOL ?= kubenotes-gobuild-cache
 DOCKER_RUN_TOOLS = docker run --rm \
 	-u $$(id -u):$$(id -g) \
 	-e HOME=/tmp \
-	-e GOPATH=/go \
+	-e GOPATH=/go-mod-cache \
 	-e GOCACHE=/go-build-cache \
-	-e GOMODCACHE=/go-mod-cache \
+	-e GOMODCACHE=/go-mod-cache/pkg/mod \
 	-v $(CURDIR):/src \
 	-v $(GO_CACHE_VOL):/go-mod-cache \
 	-v $(GO_BUILD_VOL):/go-build-cache \

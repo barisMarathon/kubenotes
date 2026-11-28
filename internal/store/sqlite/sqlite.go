@@ -1,0 +1,406 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/barisMarathon/kubenotes/internal/domain"
+	"github.com/barisMarathon/kubenotes/internal/store"
+)
+
+// Store implements store.NoteStore using pure-Go SQLite (no CGO required).
+type Store struct {
+	db *sql.DB
+}
+
+// Open initializes a SQLite-backed NoteStore and runs pending schema migrations.
+func Open(path string) (*Store, error) {
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		dir := filepath.Dir(path)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				return nil, fmt.Errorf("create db directory: %w", err)
+			}
+		}
+	}
+
+	dsn := path
+	if path != ":memory:" && !strings.Contains(path, "?") {
+		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)", path)
+	}
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// SQLite works best with a single writer connection in WAL mode.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate sqlite: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Store) migrate() error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version INTEGER PRIMARY KEY,
+	applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	resource_kind TEXT NOT NULL,
+	namespace TEXT NOT NULL DEFAULT '',
+	resource_name TEXT NOT NULL,
+	author TEXT NOT NULL,
+	severity TEXT NOT NULL DEFAULT 'info',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	body TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notes_resource
+	ON notes (resource_kind, namespace, resource_name);
+
+CREATE INDEX IF NOT EXISTS idx_notes_updated
+	ON notes (pinned DESC, updated_at DESC);
+`
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) ListByResource(ctx context.Context, ref domain.ResourceRef) ([]domain.Note, error) {
+	norm, err := ref.Normalize()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, resource_kind, namespace, resource_name, author, severity, pinned, tags_json, body, created_at, updated_at
+		FROM notes
+		WHERE resource_kind = ? AND namespace = ? AND resource_name = ?
+		ORDER BY pinned DESC, updated_at DESC, id DESC
+	`, string(norm.Kind), norm.Namespace, norm.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanNotes(rows)
+}
+
+func (s *Store) Get(ctx context.Context, id int64) (domain.Note, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, resource_kind, namespace, resource_name, author, severity, pinned, tags_json, body, created_at, updated_at
+		FROM notes
+		WHERE id = ?
+	`, id)
+	note, err := scanNote(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Note{}, store.ErrNotFound
+	}
+	return note, err
+}
+
+func (s *Store) Create(ctx context.Context, in domain.CreateNoteInput) (domain.Note, error) {
+	norm, err := in.Ref.Normalize()
+	if err != nil {
+		return domain.Note{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
+		return domain.Note{}, fmt.Errorf("%w: note body cannot be empty", store.ErrInvalidInput)
+	}
+	author := strings.TrimSpace(in.Author)
+	if author == "" {
+		author = "anonymous"
+	}
+	if len(author) > 64 {
+		author = author[:64]
+	}
+
+	severity := domain.ParseSeverity(string(in.Severity))
+	tagsJSON, err := marshalTags(in.Tags)
+	if err != nil {
+		return domain.Note{}, err
+	}
+
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	pinnedInt := boolToInt(in.Pinned)
+
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO notes (resource_kind, namespace, resource_name, author, severity, pinned, tags_json, body, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, string(norm.Kind), norm.Namespace, norm.Name, author, string(severity), pinnedInt, tagsJSON, body, nowStr, nowStr)
+	if err != nil {
+		return domain.Note{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return domain.Note{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Store) Update(ctx context.Context, id int64, in domain.UpdateNoteInput) (domain.Note, error) {
+	existing, err := s.Get(ctx, id)
+	if err != nil {
+		return domain.Note{}, err
+	}
+
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
+		return domain.Note{}, fmt.Errorf("%w: note body cannot be empty", store.ErrInvalidInput)
+	}
+	severity := domain.ParseSeverity(string(in.Severity))
+	pinned := existing.Pinned
+	if in.Pinned != nil {
+		pinned = *in.Pinned
+	}
+	tagsJSON, err := marshalTags(in.Tags)
+	if err != nil {
+		return domain.Note{}, err
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE notes
+		SET severity = ?, pinned = ?, tags_json = ?, body = ?, updated_at = ?
+		WHERE id = ?
+	`, string(severity), boolToInt(pinned), tagsJSON, body, nowStr, id)
+	if err != nil {
+		return domain.Note{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Store) TogglePin(ctx context.Context, id int64) (domain.Note, error) {
+	existing, err := s.Get(ctx, id)
+	if err != nil {
+		return domain.Note{}, err
+	}
+	next := !existing.Pinned
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE notes SET pinned = ?, updated_at = ? WHERE id = ?
+	`, boolToInt(next), nowStr, id)
+	if err != nil {
+		return domain.Note{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Store) Delete(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) StatsByKind(ctx context.Context, kind domain.ResourceKind, namespace string) (map[string]domain.NoteStats, error) {
+	query := `
+		SELECT resource_kind, namespace, resource_name, severity, pinned
+		FROM notes
+		WHERE resource_kind = ?
+	`
+	args := []any{string(kind)}
+	if strings.TrimSpace(namespace) != "" {
+		query += ` AND namespace = ?`
+		args = append(args, strings.TrimSpace(namespace))
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	stats := make(map[string]domain.NoteStats)
+	for rows.Next() {
+		var rKind, ns, name, sevStr string
+		var pinned int
+		if err := rows.Scan(&rKind, &ns, &name, &sevStr, &pinned); err != nil {
+			return nil, err
+		}
+		key := (domain.ResourceRef{
+			Kind:      domain.ResourceKind(rKind),
+			Namespace: ns,
+			Name:      name,
+		}).Key()
+		cur := stats[key]
+		cur.Total++
+		if pinned != 0 {
+			cur.Pinned++
+		}
+		sev := domain.ParseSeverity(sevStr)
+		if domain.SeverityRank(sev) > domain.SeverityRank(cur.HighestSeverity) {
+			cur.HighestSeverity = sev
+		}
+		stats[key] = cur
+	}
+	return stats, rows.Err()
+}
+
+func (s *Store) ListAll(ctx context.Context, filter domain.NoteFilter) ([]domain.Note, error) {
+	var clauses []string
+	var args []any
+
+	if filter.Kind != "" {
+		clauses = append(clauses, "resource_kind = ?")
+		args = append(args, string(filter.Kind))
+	}
+	if strings.TrimSpace(filter.Namespace) != "" {
+		clauses = append(clauses, "namespace = ?")
+		args = append(args, strings.TrimSpace(filter.Namespace))
+	}
+	if filter.Severity != "" {
+		clauses = append(clauses, "severity = ?")
+		args = append(args, string(filter.Severity))
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		clauses = append(clauses, "(LOWER(body) LIKE ? OR LOWER(resource_name) LIKE ? OR LOWER(author) LIKE ? OR LOWER(tags_json) LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+
+	query := `
+		SELECT id, resource_kind, namespace, resource_name, author, severity, pinned, tags_json, body, created_at, updated_at
+		FROM notes
+	`
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	query += " ORDER BY pinned DESC, updated_at DESC, id DESC"
+	limit := filter.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	query += fmt.Sprintf(" LIMIT %d", limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotes(rows)
+}
+
+func (s *Store) CountAll(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notes`).Scan(&count)
+	return count, err
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanNote(sc rowScanner) (domain.Note, error) {
+	var n domain.Note
+	var kindStr, sevStr, tagsJSON, createdStr, updatedStr string
+	var pinnedInt int
+	if err := sc.Scan(
+		&n.ID,
+		&kindStr,
+		&n.Namespace,
+		&n.ResourceName,
+		&n.Author,
+		&sevStr,
+		&pinnedInt,
+		&tagsJSON,
+		&n.Body,
+		&createdStr,
+		&updatedStr,
+	); err != nil {
+		return domain.Note{}, err
+	}
+	n.ResourceKind = domain.ResourceKind(kindStr)
+	n.Severity = domain.ParseSeverity(sevStr)
+	n.Pinned = pinnedInt != 0
+	if tagsJSON != "" {
+		_ = json.Unmarshal([]byte(tagsJSON), &n.Tags)
+	}
+	n.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+	n.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+	return n, nil
+}
+
+func scanNotes(rows *sql.Rows) ([]domain.Note, error) {
+	var out []domain.Note
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func marshalTags(tags []string) (string, error) {
+	clean := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, t := range tags {
+		v := strings.ToLower(strings.TrimSpace(t))
+		if v == "" {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		clean = append(clean, v)
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return "[]", err
+	}
+	return string(b), nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
