@@ -9,6 +9,7 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -391,7 +392,6 @@
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  will-change: transform;
 }
 
 .map-world.is-animating {
@@ -528,40 +528,33 @@
   margin-top: 2px;
 }
 
-/* Orb Container + Independent Drag Translate + Floating Physics */
+/* Orb Container: single unified GPU transform layer (prevents tile-strip tearing while dragging) */
 .orb-wrap {
   position: relative;
   width: var(--orb-size, 170px);
   height: var(--orb-size, 170px);
   flex-shrink: 0;
-  translate: var(--drag-x, 0px) var(--drag-y, 0px);
-  animation: agarFloat 6.5s ease-in-out infinite;
-  animation-delay: var(--float-delay, 0s);
+  transform: translate3d(var(--drag-x, 0px), var(--drag-y, 0px), 0);
+  will-change: transform;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   touch-action: none;
 }
 
 .orb-wrap:hover {
-  animation-play-state: paused;
   z-index: 8;
 }
 
 .orb-wrap.is-dragging {
-  animation-play-state: paused;
   z-index: 40;
 }
 
 .orb-wrap.is-dragging .orb {
   cursor: grabbing;
-  scale: 1.08;
+  --hover-scale: 1.07;
   box-shadow:
-    0 24px 52px rgba(0, 0, 0, 0.65),
-    0 0 48px var(--orb-glow),
-    inset 0 8px 22px rgba(255, 255, 255, 0.24);
-}
-
-@keyframes agarFloat {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-7px); }
+    0 22px 44px rgba(0, 0, 0, 0.62),
+    0 0 42px var(--orb-glow);
 }
 
 /* The Agar.io Cell Circle */
@@ -572,10 +565,8 @@
   border: 4px solid var(--orb-ring);
   background: radial-gradient(circle at 30% 24%, var(--orb-light) 0%, var(--orb-fill) 56%, var(--orb-deep) 100%);
   box-shadow:
-    0 12px 30px rgba(0, 0, 0, 0.45),
-    0 0 28px var(--orb-glow),
-    inset 0 6px 18px rgba(255, 255, 255, 0.16),
-    inset 0 -14px 26px rgba(0, 0, 0, 0.38);
+    0 12px 28px rgba(0, 0, 0, 0.45),
+    0 0 26px var(--orb-glow);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -585,42 +576,41 @@
   gap: 4px;
   cursor: grab;
   position: relative;
-  overflow: hidden;
   user-select: none;
-  transform: scale(var(--jelly-x, 1), var(--jelly-y, 1));
-  scale: 1;
-  transition: scale 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+  --hover-scale: 1;
+  transform: translateZ(0) scale3d(calc(var(--jelly-x, 1) * var(--hover-scale, 1)), calc(var(--jelly-y, 1) * var(--hover-scale, 1)), 1);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: layout style;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 /* Glossy Agar.io cell highlight */
 .orb::before {
   content: "";
   position: absolute;
-  top: 8%;
-  left: 16%;
-  width: 44%;
-  height: 24%;
+  top: 10%;
+  left: 18%;
+  width: 40%;
+  height: 20%;
   border-radius: 50%;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 100%);
   transform: rotate(-18deg);
   pointer-events: none;
 }
 
 .orb:hover {
-  scale: 1.06;
+  --hover-scale: 1.05;
   box-shadow:
-    0 18px 42px rgba(0, 0, 0, 0.55),
-    0 0 42px var(--orb-glow),
-    inset 0 8px 22px rgba(255, 255, 255, 0.22),
-    inset 0 -14px 26px rgba(0, 0, 0, 0.35);
+    0 18px 38px rgba(0, 0, 0, 0.55),
+    0 0 38px var(--orb-glow);
 }
 
 .orb-expanded {
   border-width: 5px;
   box-shadow:
     0 0 0 6px rgba(255, 255, 255, 0.08),
-    0 0 44px var(--orb-glow),
-    inset 0 8px 22px rgba(255, 255, 255, 0.22);
+    0 0 42px var(--orb-glow);
 }
 
 .orb-pod {
@@ -628,24 +618,39 @@
   padding: 10px;
 }
 
-/* Pulsing Alert Rings when a resource or subtree has an Incident/Warning note */
-.orb-alert-incident .orb {
-  box-shadow:
-    0 0 0 3px rgba(239, 91, 91, 0.6),
-    0 0 36px rgba(239, 91, 91, 0.45),
-    inset 0 6px 18px rgba(255, 255, 255, 0.14);
-  animation: incidentPulse 2.4s ease-in-out infinite;
+/* GPU-composited opacity alert rings (zero box-shadow repaint strips!) */
+.orb-alert-incident::after,
+.orb-focused::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+  pointer-events: none;
+  backface-visibility: hidden;
 }
 
-@keyframes incidentPulse {
-  0%, 100% { box-shadow: 0 0 0 3px rgba(239, 91, 91, 0.55), 0 0 26px rgba(239, 91, 91, 0.35); }
-  50% { box-shadow: 0 0 0 8px rgba(239, 91, 91, 0.18), 0 0 44px rgba(239, 91, 91, 0.6); }
+.orb-alert-incident::after {
+  border: 3px solid rgba(239, 91, 91, 0.85);
+  box-shadow: 0 0 24px rgba(239, 91, 91, 0.5);
+  animation: ringPulseOpacity 2s ease-in-out infinite;
+}
+
+.orb-focused::after {
+  inset: -12px;
+  border: 3px solid #7dd3fc;
+  box-shadow: 0 0 32px rgba(56, 189, 248, 0.75);
+  animation: ringPulseOpacity 1.4s ease-in-out infinite;
+}
+
+@keyframes ringPulseOpacity {
+  0%, 100% { opacity: 0.95; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(1.05); }
 }
 
 .orb-alert-warning .orb {
   box-shadow:
-    0 0 0 3px rgba(245, 166, 35, 0.5),
-    0 0 30px rgba(245, 166, 35, 0.32);
+    0 0 0 3px rgba(245, 166, 35, 0.55),
+    0 0 28px rgba(245, 166, 35, 0.32);
 }
 
 /* Text Inside Bubbles */
@@ -1017,11 +1022,147 @@
 @media (max-width: 980px) {
   .map-hud {
     height: auto;
-    padding: 10px 14px;
+    padding: 9px 12px;
+    gap: 8px;
     flex-wrap: wrap;
+  }
+  .hud-left,
+  .hud-right {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hud-controls {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
+  .hud-select {
+    min-width: 0;
+    flex: 1 1 130px;
+  }
+  .hud-input {
+    width: auto;
+    min-width: 0;
+    flex: 1 1 120px;
   }
   .map-legend {
     display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .map-hud {
+    padding: 8px 10px;
+    gap: 7px;
+  }
+  .hud-cluster-sub,
+  .hud-left .ro-badge,
+  .demo-feature-pills,
+  .stage-hint {
+    display: none;
+  }
+  .hud-view-tabs {
+    margin-left: 0;
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+  .hud-tab {
+    padding: 4px 9px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .hud-select,
+  .hud-input {
+    height: 34px;
+    font-size: 14px;
+    padding: 0 10px;
+  }
+  .demo-hero-strip {
+    padding: 9px 12px;
+    gap: 6px;
+  }
+  .demo-hero-copy {
+    flex-direction: column;
+    gap: 3px;
+  }
+  .demo-hero-title {
+    font-size: 14px;
+  }
+  .demo-hero-desc {
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .demo-creator-link,
+  .demo-github-link,
+  .demo-signin-btn {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+  .stage-bar {
+    padding: 7px 10px;
+    gap: 8px;
+  }
+  .stage-actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .issues-strip {
+    padding: 7px 10px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .issues-pills-scroll {
+    width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+  .issue-chip-msg {
+    max-width: 190px;
+  }
+  /* Mobile-friendly map arena sizing so bubbles stay big & legible without extreme zoom-out */
+  .map-content {
+    min-width: 320px;
+    padding: 18px 14px 86px;
+  }
+  .orbs-arena {
+    gap: 24px 20px;
+    max-width: 460px;
+    padding: 16px 10px;
+  }
+  .ns-membrane {
+    min-width: 330px;
+    max-width: 480px;
+    min-height: 380px;
+    padding: 14px 14px 28px;
+    border-radius: 22px;
+    gap: 16px;
+  }
+  .ns-membrane-title h2 {
+    font-size: 15px;
+  }
+  .pods-arena {
+    gap: 20px 18px;
+    padding: 14px 8px 20px;
+  }
+  .map-zoom-hud {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    bottom: max(12px, env(safe-area-inset-bottom));
+    padding: 4px 6px;
+  }
+  .zoom-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .zoom-btn-wide {
+    width: auto;
+    padding: 0 10px;
   }
 }
 

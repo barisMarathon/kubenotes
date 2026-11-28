@@ -145,6 +145,7 @@ func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	focusKey := strings.TrimSpace(r.URL.Query().Get("focus"))
 
 	shell := s.buildShellData(ctx, r, "map", selectedNS, query)
 	stage, err := s.buildMapView(ctx, selectedNS, showSystem, simpleMode, query)
@@ -152,6 +153,7 @@ func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("build bubble map failed", "err", err)
 		shell.ErrorMessage = fmt.Sprintf("Failed to read cluster topology: %v", err)
 	}
+	stage.FocusedKey = focusKey
 	stage.CanUseK8sMode = user.CanUseK8sMode()
 	stage.CanWriteNotes = user.CanWriteNotes()
 	stage.Now = time.Now().UTC()
@@ -176,6 +178,7 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	focusKey := strings.TrimSpace(r.URL.Query().Get("focus"))
 
 	stage, err := s.buildMapView(ctx, selectedNS, showSystem, simpleMode, query)
 	if err != nil {
@@ -183,6 +186,7 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to read cluster topology: %v", err), http.StatusBadGateway)
 		return
 	}
+	stage.FocusedKey = focusKey
 	stage.CanUseK8sMode = user.CanUseK8sMode()
 	stage.CanWriteNotes = user.CanWriteNotes()
 	stage.Now = time.Now().UTC()
@@ -191,6 +195,9 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 		q := url.Values{}
 		if selectedNS != "" {
 			q.Set("ns", selectedNS)
+		}
+		if focusKey != "" {
+			q.Set("focus", focusKey)
 		}
 		if showSystem {
 			q.Set("sys", "1")

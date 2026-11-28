@@ -53,6 +53,8 @@
 
   let activeInteraction = null;
   let suppressClickUntil = 0;
+  const activePointers = new Map(); // pointerId -> { x, y } for 2-finger mobile pinch-to-zoom
+  let pinchState = null;
 
   function getEls() {
     return {
@@ -111,12 +113,14 @@
     const { viewport, world, readout } = getEls();
     if (!viewport || !world) return;
 
-    world.style.transform = `translate3d(${state.panX}px, ${state.panY}px, 0) scale(${state.zoom})`;
+    const px = Math.round(state.panX);
+    const py = Math.round(state.panY);
+    world.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${state.zoom.toFixed(4)})`;
 
     // Move & scale the Agar.io graph-paper background in lockstep with pan & zoom.
-    const gridPx = Math.max(10, BASE_GRID_PX * state.zoom);
+    const gridPx = Math.max(10, Math.round(BASE_GRID_PX * state.zoom));
     viewport.style.backgroundSize = `${gridPx}px ${gridPx}px, ${gridPx}px ${gridPx}px, 100% 100%, 100% 100%`;
-    viewport.style.backgroundPosition = `${state.panX}px ${state.panY}px, ${state.panX}px ${state.panY}px, 0 0, 0 0`;
+    viewport.style.backgroundPosition = `${px}px ${py}px, ${px}px ${py}px, 0 0, 0 0`;
 
     if (readout) {
       readout.textContent = `${Math.round(state.zoom * 100)}%`;
@@ -124,8 +128,9 @@
   }
 
   function applyBodyVisual(b) {
-    b.el.style.setProperty("--drag-x", `${b.x.toFixed(1)}px`);
-    b.el.style.setProperty("--drag-y", `${b.y.toFixed(1)}px`);
+    // Integer pixel offsets avoid subpixel GPU raster tile seams ("strips") while dragging!
+    b.el.style.setProperty("--drag-x", `${Math.round(b.x)}px`);
+    b.el.style.setProperty("--drag-y", `${Math.round(b.y)}px`);
 
     if (b.orbEl) {
       // Subtle soft-body jelly squash/stretch around 1.0 (clamped to +/- 6% so text stays crisp).
@@ -535,7 +540,7 @@
 
     const boxW = Math.max(120, maxX - minX);
     const boxH = Math.max(120, maxY - minY);
-    const pad = 76;
+    const pad = vpW < 640 ? 22 : 76;
 
     const targetZoom = clamp(
       Math.min((vpW - pad * 2) / boxW, (vpH - pad * 2) / boxH, 1.05),
@@ -625,13 +630,48 @@
     fitToView(true);
   }
 
+  function startPinchIfReady(viewport) {
+    if (activePointers.size !== 2) return false;
+    const pts = Array.from(activePointers.values());
+    const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    const midX = (pts[0].x + pts[1].x) / 2;
+    const midY = (pts[0].y + pts[1].y) / 2;
+    const rect = viewport.getBoundingClientRect();
+
+    // Cancel any single-finger drag cleanly when second finger touches down.
+    if (activeInteraction && activeInteraction.type === "orb" && activeInteraction.el) {
+      activeInteraction.el.classList.remove("is-dragging");
+    }
+    activeInteraction = null;
+    viewport.classList.remove("is-panning");
+
+    state.panVx = 0;
+    state.panVy = 0;
+    state.zoomAnimating = false;
+
+    pinchState = {
+      startDist: dist,
+      startZoom: state.zoom,
+      startWorldX: (midX - rect.left - state.panX) / state.zoom,
+      startWorldY: (midY - rect.top - state.panY) / state.zoom,
+    };
+    return true;
+  }
+
   function handlePointerDown(e) {
     const { viewport } = getEls();
     if (!viewport || !viewport.contains(e.target)) return;
-    if (e.button !== 0) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
 
     // Never hijack clicks on floating note buttons or form controls.
     if (e.target.closest("button, a, input, select, textarea")) return;
+
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 2) {
+      startPinchIfReady(viewport);
+      return;
+    }
+    if (activePointers.size > 2) return;
 
     // Grab stops existing pan/zoom glide immediately.
     state.panVx = 0;
@@ -684,6 +724,32 @@
   }
 
   function handlePointerMove(e) {
+    if (activePointers.has(e.pointerId)) {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger mobile pinch-to-zoom + pan centered between fingers!
+    if (pinchState && activePointers.size === 2) {
+      const { viewport } = getEls();
+      if (!viewport) return;
+      const pts = Array.from(activePointers.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const rect = viewport.getBoundingClientRect();
+
+      const nextZoom = clamp(pinchState.startZoom * (dist / pinchState.startDist), MIN_ZOOM, MAX_ZOOM);
+      state.zoom = nextZoom;
+      state.panX = midX - rect.left - pinchState.startWorldX * nextZoom;
+      state.panY = midY - rect.top - pinchState.startWorldY * nextZoom;
+      state.targetZoom = state.zoom;
+      state.targetPanX = state.panX;
+      state.targetPanY = state.panY;
+      applyWorldTransform();
+      suppressClickUntil = Date.now() + 260;
+      return;
+    }
+
     if (!activeInteraction || e.pointerId !== activeInteraction.pointerId) return;
 
     const dx = e.clientX - activeInteraction.startX;
@@ -742,6 +808,12 @@
   }
 
   function handlePointerUp(e) {
+    activePointers.delete(e.pointerId);
+    if (pinchState && activePointers.size < 2) {
+      pinchState = null;
+      suppressClickUntil = Date.now() + 220;
+    }
+
     if (!activeInteraction || e.pointerId !== activeInteraction.pointerId) return;
 
     const { viewport } = getEls();
@@ -886,6 +958,16 @@
     if (btnOut) btnOut.addEventListener("click", () => zoomCenter(1 / 1.25));
     if (btnFit) btnFit.addEventListener("click", () => fitToView(true));
     if (btnReset) btnReset.addEventListener("click", () => resetLayout());
+
+    document.body.addEventListener("click", (e) => {
+      const chip = e.target && e.target.closest && e.target.closest(".issue-chip[data-open-drawer]");
+      if (chip && window.htmx) {
+        const drawerUrl = chip.getAttribute("data-open-drawer");
+        if (drawerUrl) {
+          window.htmx.ajax("GET", drawerUrl, { target: "#inspector-drawer", swap: "innerHTML" });
+        }
+      }
+    });
 
     document.body.addEventListener("htmx:afterSwap", (e) => {
       if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {
