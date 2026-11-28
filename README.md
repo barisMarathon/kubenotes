@@ -43,7 +43,7 @@ make kind-deploy
 Production runs on the **devops-marathon** k3s cluster via **Argo CD** at `https://kubenotes.devopsdelisi.fun` (reachable only over Tailscale).
 
 - Production Kubernetes manifests live in [`barisMarathon/devops-marathon-gitops`](https://github.com/barisMarathon/devops-marathon-gitops) under `manifests/kubenotes/`.
-- Every push to `main` runs `.github/workflows/ci.yml` to verify generated Templ code and tests, push `ghcr.io/barismarathon/kubernotes` (`sha-<7>` and `latest`), and bump `newTag:` in `devops-marathon-gitops/manifests/kubenotes/kustomization.yaml`.
+- Every push to `main` runs `.github/workflows/ci.yml` to verify generated Templ code and tests, push `ghcr.io/barismarathon/kubenotes` (`sha-<7>` and `latest`), and bump `newTag:` in `devops-marathon-gitops/manifests/kubenotes/kustomization.yaml`.
 - The `deploy/k8s` and `deploy/kind` directories in this repository are for **local `kind` development only**.
 
 ## Architecture

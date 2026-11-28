@@ -19,7 +19,7 @@ RUN templ generate && \
 # Stage 2: Minimal non-root runtime image
 FROM alpine:3.21
 
-LABEL org.opencontainers.image.source="https://github.com/barisMarathon/kubernotes"
+LABEL org.opencontainers.image.source="https://github.com/barisMarathon/kubenotes"
 
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -g 10001 -S kubenotes && \
