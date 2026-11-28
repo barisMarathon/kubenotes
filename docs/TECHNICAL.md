@@ -134,7 +134,7 @@ make kind-deploy
 
 ## Production Deployment & CI/CD
 
-Production runs on the **devops-marathon** k3s cluster via **Argo CD** at `https://kubenotes.devopsdelisi.fun` (reachable over Tailscale).
+Production runs on the **devops-marathon** k3s cluster via **Argo CD** at [**https://kubenotes.devopsdelisi.fun/**](https://kubenotes.devopsdelisi.fun/) (public sanitized live preview on `/`, authenticated team workspaces behind `/login`).
 
 - **GitOps Manifests**: Production Kubernetes manifests (Namespace, read-only RBAC, PVC, Deployment, Service, Ingress) live in [`barisMarathon/devops-marathon-gitops`](https://github.com/barisMarathon/devops-marathon-gitops) under `manifests/kubenotes/`.
 - **Local-Only Manifests**: The `deploy/k8s` and `deploy/kind` directories in this repository are strictly for local `kind` development.
