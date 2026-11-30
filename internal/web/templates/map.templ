@@ -68,6 +68,7 @@ templ MapPage(data MapPageData) {
 			<link rel="stylesheet" href="/static/map.css"/>
 			<script src="/static/htmx.min.js"></script>
 			<script src="/static/map.js" defer></script>
+			<script src="/static/live.js" defer></script>
 		</head>
 		<body class="map-body auth-map-body">
 			<div class="map-shell">
@@ -143,7 +144,7 @@ templ MapPage(data MapPageData) {
 							hx-target="#bubble-stage"
 							hx-swap="innerHTML"
 							hx-indicator="#map-loading"
-							hx-trigger="change, submit, notesChanged from:body"
+							hx-trigger="change, submit, notesChanged from:body, liveRefresh"
 						>
 							<input type="hidden" id="map-state-sys" name="sys" value={ sysParam(data.Stage.ShowSystem) }/>
 							<input type="hidden" id="map-state-mode" name="mode" value={ modeParam(data.Stage.SimpleMode) }/>
@@ -282,7 +283,15 @@ templ MapPage(data MapPageData) {
 					const sel = document.getElementById("ns-jump-select");
 					const sys = document.getElementById("map-state-sys");
 					const mode = document.getElementById("map-state-mode");
-					if (sel && typeof e.detail.ns === "string") sel.value = e.detail.ns;
+					if (sel && typeof e.detail.ns === "string") {
+						if (e.detail.ns !== "" && !Array.from(sel.options).some((opt) => opt.value === e.detail.ns)) {
+							const opt = document.createElement("option");
+							opt.value = e.detail.ns;
+							opt.textContent = "◎ " + e.detail.ns;
+							sel.appendChild(opt);
+						}
+						sel.value = e.detail.ns;
+					}
 					if (sys && typeof e.detail.sys === "string") sys.value = e.detail.sys;
 					if (mode && typeof e.detail.mode === "string") mode.value = e.detail.mode;
 				});

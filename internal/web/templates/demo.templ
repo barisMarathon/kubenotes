@@ -73,6 +73,7 @@ templ DemoPage(data DemoPageData) {
 			<link rel="stylesheet" href="/static/map.css"/>
 			<script src="/static/htmx.min.js"></script>
 			<script src="/static/map.js" defer></script>
+			<script src="/static/live.js" defer></script>
 		</head>
 		<body class="map-body demo-page-body">
 			<div class="map-shell">
@@ -130,7 +131,7 @@ templ DemoPage(data DemoPageData) {
 							hx-target="#bubble-stage"
 							hx-swap="innerHTML"
 							hx-indicator="#demo-loading"
-							hx-trigger="change, submit"
+							hx-trigger="change, submit, liveRefresh"
 						>
 							<select
 								id="demo-ns-select"

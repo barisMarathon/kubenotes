@@ -33,7 +33,7 @@ templ ResourcesPage(data ResourcePageData) {
 					hx-target="#resource-table-wrap"
 					hx-swap="innerHTML"
 					hx-indicator="#table-loading"
-					hx-trigger="change, submit, notesChanged from:body"
+					hx-trigger="change, submit, notesChanged from:body, liveRefresh"
 				>
 					if data.KindSpec.Namespaced {
 						<select
