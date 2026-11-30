@@ -122,7 +122,10 @@ func (s *Server) handleDemoFragment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Header.Get("HX-Request") == "true" {
+	renderLiveFragment(w, r, templates.DemoStage(stage), func() {
+		if r.Header.Get("HX-Request") != "true" {
+			return
+		}
 		q := url.Values{}
 		if stage.SelectedNS != "" {
 			q.Set("ns", stage.SelectedNS)
@@ -142,9 +145,7 @@ func (s *Server) handleDemoFragment(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		w.Header().Set("HX-Trigger", string(triggerPayload))
-	}
-
-	renderTempl(w, r, http.StatusOK, templates.DemoStage(stage))
+	})
 }
 
 func (s *Server) handleDemoDrawerClose(w http.ResponseWriter, r *http.Request) {

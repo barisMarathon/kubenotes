@@ -142,7 +142,7 @@ templ MapPage(data MapPageData) {
 							class="hud-controls"
 							hx-get="/ui/map"
 							hx-target="#bubble-stage"
-							hx-swap="innerHTML"
+							hx-swap="innerHTML settle:0ms"
 							hx-indicator="#map-loading"
 							hx-trigger="change, submit, notesChanged from:body, liveRefresh"
 						>
@@ -179,6 +179,7 @@ templ MapPage(data MapPageData) {
 								class="hud-input"
 								hx-get="/ui/map"
 								hx-target="#bubble-stage"
+								hx-swap="innerHTML settle:0ms"
 								hx-include="#map-filter-form"
 								hx-trigger="keyup changed delay:200ms, search"
 								hx-indicator="#map-loading"
@@ -309,7 +310,7 @@ templ MapStage(stage MapStageData) {
 				class={ "crumb-btn", templ.KV("active", stage.FocusedNS == nil) }
 				hx-get={ mapUIURL("", stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
 				hx-target="#bubble-stage"
-				hx-swap="innerHTML"
+				hx-swap="innerHTML settle:0ms"
 			>
 				if stage.SimpleMode {
 					🌐 All Systems ({ fmt.Sprintf("%d", len(stage.Namespaces)) })
@@ -334,7 +335,7 @@ templ MapStage(stage MapStageData) {
 						class={ "mode-pill", templ.KV("active", stage.SimpleMode) }
 						hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, true, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML"
+						hx-swap="innerHTML settle:0ms"
 						title="Plain-English labels for IT Support & beginners"
 					>
 						Simple
@@ -344,7 +345,7 @@ templ MapStage(stage MapStageData) {
 						class={ "mode-pill", templ.KV("active", !stage.SimpleMode) }
 						hx-get={ mapUIURL(stage.SelectedNS, stage.ShowSystem, false, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML"
+						hx-swap="innerHTML settle:0ms"
 						title="Technical Kubernetes terminology"
 					>
 						K8s
@@ -358,7 +359,7 @@ templ MapStage(stage MapStageData) {
 						class={ "btn", templ.KV("btn-active-toggle", stage.ShowSystem) }
 						hx-get={ mapUIURL(stage.SelectedNS, !stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML"
+						hx-swap="innerHTML settle:0ms"
 						title="Show or hide internal Kubernetes system namespaces (kube-system, etc.)"
 					>
 						if stage.ShowSystem {
@@ -446,7 +447,7 @@ templ ActiveIssuesStrip(stage MapStageData) {
 						class={ "issue-chip issue-chip-" + iss.Tone }
 						hx-get={ mapIssueURL(iss.Namespace, iss.Ref.Key(), stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML"
+						hx-swap="innerHTML settle:0ms"
 						data-open-drawer={ drawerURL(iss.Ref) }
 						title={ fmt.Sprintf("Open %s namespace and highlight %s", iss.Namespace, iss.Title) }
 					>
@@ -482,7 +483,7 @@ templ ClusterOrbsView(stage MapStageData) {
 						tabindex="0"
 						hx-get={ mapUIURL(ns.Resource.Ref.Name, stage.ShowSystem, stage.SimpleMode, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML"
+						hx-swap="innerHTML settle:0ms"
 						title={ namespaceTooltip(ns, stage.SimpleMode) }
 					>
 						if stage.SimpleMode {

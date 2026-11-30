@@ -1,10 +1,12 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -216,7 +218,10 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 	stage.CanWriteNotes = user.CanWriteNotes()
 	stage.Now = time.Now().UTC()
 
-	if r.Header.Get("HX-Request") == "true" {
+	renderLiveFragment(w, r, templates.MapStage(stage), func() {
+		if r.Header.Get("HX-Request") != "true" {
+			return
+		}
 		q := url.Values{}
 		if selectedNS != "" {
 			q.Set("ns", selectedNS)
@@ -255,9 +260,7 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		w.Header().Set("HX-Trigger", string(triggerPayload))
-	}
-
-	renderTempl(w, r, http.StatusOK, templates.MapStage(stage))
+	})
 }
 
 func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
@@ -1192,6 +1195,34 @@ func renderTempl(w http.ResponseWriter, r *http.Request, status int, c templ.Com
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = c.Render(r.Context(), w)
+}
+
+// renderLiveFragment renders a fragment to a buffer and computes a content ETag.
+// For background live refreshes (X-Live-Refresh: 1) whose HTML hasn't changed,
+// it returns 204 No Content so HTMX skips swapping the DOM altogether.
+func renderLiveFragment(w http.ResponseWriter, r *http.Request, c templ.Component, setHeaders func()) {
+	var buf bytes.Buffer
+	if err := c.Render(r.Context(), &buf); err != nil {
+		http.Error(w, "failed to render fragment", http.StatusInternalServerError)
+		return
+	}
+
+	h := fnv.New64a()
+	_, _ = h.Write(buf.Bytes())
+	etag := fmt.Sprintf(`W/"%x"`, h.Sum64())
+	w.Header().Set("ETag", etag)
+
+	if r.Header.Get("X-Live-Refresh") == "1" && r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if setHeaders != nil {
+		setHeaders()
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

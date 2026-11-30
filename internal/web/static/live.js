@@ -30,6 +30,8 @@
   let connectedOnce = false;
   let pendingRefresh = false;
   let inFlight = false;
+  let nextIsLiveRefresh = false;
+  let lastEtag = "";
 
   function isUserInteracting() {
     return Boolean(
@@ -46,6 +48,7 @@
 
     pendingRefresh = false;
     inFlight = true;
+    nextIsLiveRefresh = true;
     window.htmx.trigger(target.form, "liveRefresh");
   }
 
@@ -122,8 +125,30 @@
     };
   }
 
+  document.body.addEventListener("htmx:configRequest", (e) => {
+    if (!e.detail) return;
+    if (e.detail.elt === target.form && nextIsLiveRefresh) {
+      nextIsLiveRefresh = false;
+      e.detail.headers["X-Live-Refresh"] = "1";
+      if (lastEtag) {
+        e.detail.headers["If-None-Match"] = lastEtag;
+      }
+    } else if (e.detail.target && e.detail.target.id === "bubble-stage") {
+      // Manual navigation or filter change invalidates previous ETag.
+      lastEtag = "";
+    }
+  });
+
   document.body.addEventListener("htmx:afterRequest", (e) => {
-    if (e.detail && e.detail.elt === target.form) {
+    if (!e.detail) return;
+    const xhr = e.detail.xhr;
+    if (xhr && e.detail.target && (e.detail.target.id === "bubble-stage" || e.detail.elt === target.form)) {
+      const etag = xhr.getResponseHeader && xhr.getResponseHeader("ETag");
+      if (etag) {
+        lastEtag = etag;
+      }
+    }
+    if (e.detail.elt === target.form) {
       inFlight = false;
       if (pendingRefresh) {
         window.setTimeout(flushRefresh, 120);

@@ -188,3 +188,36 @@ func TestLiveSSEClusterAndNotesUpdates(t *testing.T) {
 		t.Fatalf("expected notesChanged event, got %q", ev)
 	}
 }
+
+func TestLiveMapFragmentETagSkipsUnchangedRefresh(t *testing.T) {
+	srv, cookie := newTestServer(t)
+
+	// Initial fragment returns 200 OK with an ETag.
+	req := httptest.NewRequest(http.MethodGet, "/ui/map", nil)
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial GET /ui/map status = %d", rec.Code)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header on /ui/map response")
+	}
+
+	// Background live refresh with matching ETag returns 204 No Content (no DOM swap).
+	req2 := httptest.NewRequest(http.MethodGet, "/ui/map", nil)
+	req2.Header.Set("HX-Request", "true")
+	req2.Header.Set("X-Live-Refresh", "1")
+	req2.Header.Set("If-None-Match", etag)
+	req2.AddCookie(cookie)
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 No Content for unchanged live refresh, got %d", rec2.Code)
+	}
+	if rec2.Body.Len() != 0 {
+		t.Fatalf("expected empty body on 204, got %d bytes", rec2.Body.Len())
+	}
+}
