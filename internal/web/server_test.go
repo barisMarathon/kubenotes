@@ -286,3 +286,31 @@ func TestJSONAPIV1NotesAndReadOnlyHealth(t *testing.T) {
 		t.Fatalf("expected noteCount:1 on namespaces API response: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPollRefreshETagReturns204WhenUnchanged(t *testing.T) {
+	srv, cookie := newTestServer(t)
+
+	// 1. Initial map fragment returns 200 OK + ETag.
+	req := httptest.NewRequest(http.MethodGet, "/ui/map", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /ui/map status = %d", rec.Code)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header on /ui/map")
+	}
+
+	// 2. Poll request with matching ETag returns 204 No Content.
+	req2 := httptest.NewRequest(http.MethodGet, "/ui/map", nil)
+	req2.Header.Set("X-Poll-Refresh", "1")
+	req2.Header.Set("If-None-Match", etag)
+	req2.AddCookie(cookie)
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNoContent || rec2.Body.Len() != 0 {
+		t.Fatalf("expected 204 empty body on unchanged poll, got %d len=%d", rec2.Code, rec2.Body.Len())
+	}
+}

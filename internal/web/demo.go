@@ -122,7 +122,7 @@ func (s *Server) handleDemoFragment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	renderLiveFragment(w, r, templates.DemoStage(stage), func() {
+	renderPollableFragment(w, r, templates.DemoStage(stage), func() {
 		if r.Header.Get("HX-Request") != "true" {
 			return
 		}

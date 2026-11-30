@@ -1,10 +1,10 @@
 // KubeNotes Service Worker: caches static shell assets while keeping live Kubernetes data network-first.
-const CACHE_NAME = "kubenotes-shell-v3";
+const CACHE_NAME = "kubenotes-shell-v4";
 const PRECACHE_URLS = [
   "/static/app.css",
   "/static/map.css",
   "/static/map.js",
-  "/static/live.js",
+  "/static/poll.js",
   "/static/pwa.js",
   "/static/htmx.min.js",
   "/static/icon.svg",
@@ -77,19 +77,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Cache-first with background refresh for static assets only.
+  // Network-first with cache fallback for static assets so deployments take effect immediately.
   if (url.pathname.startsWith("/static/")) {
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
-        cache.match(req).then((cached) => {
-          const networkFetch = fetch(req)
-            .then((res) => {
-              if (res && res.ok) cache.put(req, res.clone());
-              return res;
-            })
-            .catch(() => cached);
-          return cached || networkFetch;
-        })
+        fetch(req)
+          .then((res) => {
+            if (res && res.ok) cache.put(req, res.clone());
+            return res;
+          })
+          .catch(() => cache.match(req))
       )
     );
     return;

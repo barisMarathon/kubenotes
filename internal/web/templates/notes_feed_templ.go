@@ -55,7 +55,7 @@ func NotesFeedPage(data NotesFeedData) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<header class=\"topbar\"><div class=\"topbar-left\"><h1 class=\"page-title\">All Team Notes</h1><span class=\"ro-badge\">Shared Knowledge Base</span></div><form id=\"notes-feed-filter\" class=\"topbar-controls\" hx-get=\"/ui/notes-feed\" hx-target=\"#notes-feed-wrap\" hx-swap=\"innerHTML\" hx-trigger=\"change, submit, notesChanged from:body, liveRefresh\"><select name=\"kind\" class=\"control-select\" aria-label=\"Filter by kind\"><option value=\"\">All Kinds</option> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<header class=\"topbar\"><div class=\"topbar-left\"><h1 class=\"page-title\">All Team Notes</h1><span class=\"ro-badge\">Shared Knowledge Base</span></div><form id=\"notes-feed-filter\" class=\"topbar-controls\" hx-get=\"/ui/notes-feed\" hx-target=\"#notes-feed-wrap\" hx-swap=\"innerHTML\" hx-trigger=\"change, submit, notesChanged from:body\"><select name=\"kind\" class=\"control-select\" aria-label=\"Filter by kind\"><option value=\"\">All Kinds</option> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

@@ -812,9 +812,6 @@
     if (pinchState && activePointers.size < 2) {
       pinchState = null;
       suppressClickUntil = Date.now() + 220;
-      if (!activeInteraction) {
-        window.dispatchEvent(new CustomEvent("kubenotes:interactionEnd"));
-      }
     }
 
     if (!activeInteraction || e.pointerId !== activeInteraction.pointerId) return;
@@ -864,9 +861,6 @@
     }
 
     activeInteraction = null;
-    if (!pinchState) {
-      window.dispatchEvent(new CustomEvent("kubenotes:interactionEnd"));
-    }
   }
 
   function handleWheel(e) {
@@ -908,11 +902,6 @@
     const { viewport } = getEls();
     if (!viewport) return;
 
-    if (state.rafId) {
-      window.cancelAnimationFrame(state.rafId);
-      state.rafId = 0;
-    }
-
     const nextScope = viewport.getAttribute("data-map-scope") || "cluster";
     const scopeChanged = nextScope !== state.scope;
     state.scope = nextScope;
@@ -937,12 +926,12 @@
         ensureSimLoop();
       });
     } else {
-      // Same-scope refresh (e.g. live cluster update or note edit):
-      // Re-apply camera transform and orb offsets synchronously before paint so the
-      // camera never jumps and bubbles never shake or trigger collision bounce.
       applyWorldTransform();
-      rebuildBodies();
-      drawConnectors();
+      window.requestAnimationFrame(() => {
+        rebuildBodies();
+        drawConnectors();
+        ensureSimLoop();
+      });
     }
   }
 
@@ -980,25 +969,9 @@
       }
     });
 
-    let savedIssuesScroll = 0;
-
-    document.body.addEventListener("htmx:beforeSwap", (e) => {
-      if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {
-        const scroller = e.detail.target.querySelector(".issues-pills-scroll");
-        savedIssuesScroll = scroller ? scroller.scrollLeft : 0;
-      }
-    });
-
-    // Apply camera transform & orb offsets on htmx:afterSettle (NOT htmx:afterSwap):
-    // HTMX settles `style` attributes by removing inline styles absent from server HTML,
-    // which would wipe #map-world's transform 20ms after afterSwap and reset the camera.
-    document.body.addEventListener("htmx:afterSettle", (e) => {
+    document.body.addEventListener("htmx:afterSwap", (e) => {
       if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {
         initStage(true);
-        if (savedIssuesScroll > 0) {
-          const scroller = e.detail.target.querySelector(".issues-pills-scroll");
-          if (scroller) scroller.scrollLeft = savedIssuesScroll;
-        }
       }
     });
   }
@@ -1010,6 +983,10 @@
     resetLayout,
     reinit: () => initStage(true),
     isInteracting: () => Boolean(activeInteraction || pinchState),
+    syncBodies: () => {
+      rebuildBodies();
+      drawConnectors();
+    },
   };
 
   if (document.readyState === "loading") {
