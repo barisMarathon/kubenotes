@@ -84,7 +84,7 @@ func ResourcesPage(data ResourcePageData) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\" hx-target=\"#resource-table-wrap\" hx-swap=\"innerHTML\" hx-indicator=\"#table-loading\" hx-trigger=\"change, submit, notesChanged from:body, liveRefresh\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\" hx-target=\"#resource-table-wrap\" hx-swap=\"innerHTML\" hx-indicator=\"#table-loading\" hx-trigger=\"change, submit, notesChanged from:body\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

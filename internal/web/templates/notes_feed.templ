@@ -27,7 +27,7 @@ templ NotesFeedPage(data NotesFeedData) {
 				hx-get="/ui/notes-feed"
 				hx-target="#notes-feed-wrap"
 				hx-swap="innerHTML"
-				hx-trigger="change, submit, notesChanged from:body, liveRefresh"
+				hx-trigger="change, submit, notesChanged from:body"
 			>
 				<select name="kind" class="control-select" aria-label="Filter by kind">
 					<option value="">All Kinds</option>

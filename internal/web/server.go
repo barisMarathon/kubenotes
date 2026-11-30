@@ -34,7 +34,6 @@ type Server struct {
 	notes     store.NoteStore
 	users     store.UserStore
 	logger    *slog.Logger
-	events    *eventHub
 	mux       *http.ServeMux
 }
 
@@ -48,7 +47,6 @@ func NewServer(inspector k8s.Inspector, notes store.NoteStore, users store.UserS
 		notes:     notes,
 		users:     users,
 		logger:    logger,
-		events:    newEventHub(),
 		mux:       http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -91,7 +89,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.handleLandingRoot)
 	s.mux.HandleFunc("GET /demo", s.handleDemoPage)
 	s.mux.HandleFunc("GET /ui/demo", s.handleDemoFragment)
-	s.mux.HandleFunc("GET /ui/demo/events", s.handleDemoEventsSSE)
 	s.mux.HandleFunc("GET /ui/demo/close", s.handleDemoDrawerClose)
 	s.mux.HandleFunc("GET /ui/demo/preview/{kind}/{namespace}/{name}", s.handleDemoPreviewDrawer)
 
@@ -109,7 +106,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /admin/users/{id}", s.requireRole(adminOnly, s.handleAdminDeleteUser))
 
 	// HTMX fragments (read views: all authenticated roles; note/profile mutations & K8s tables: Engineers & Admins).
-	s.mux.HandleFunc("GET /ui/events", s.requireAuth(s.handleEventsSSE))
 	s.mux.HandleFunc("GET /ui/map", s.requireAuth(s.handleMapFragment))
 	s.mux.HandleFunc("GET /ui/notes-feed", s.requireAuth(s.handleNotesFeedFragment))
 	s.mux.HandleFunc("GET /ui/drawer/close", s.requireAuth(s.handleDrawerClose))
@@ -218,7 +214,7 @@ func (s *Server) handleMapFragment(w http.ResponseWriter, r *http.Request) {
 	stage.CanWriteNotes = user.CanWriteNotes()
 	stage.Now = time.Now().UTC()
 
-	renderLiveFragment(w, r, templates.MapStage(stage), func() {
+	renderPollableFragment(w, r, templates.MapStage(stage), func() {
 		if r.Header.Get("HX-Request") != "true" {
 			return
 		}
@@ -314,8 +310,19 @@ func (s *Server) handleResourcesTableFragment(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Keep browser URL synced with namespace / search filters when triggered interactively.
-	if r.Header.Get("HX-Request") == "true" {
+	data := templates.ResourcePageData{
+		Shell: templates.ShellData{
+			SelectedNS:  selectedNS,
+			SearchQuery: query,
+		},
+		KindSpec: spec,
+		Items:    items,
+		Now:      time.Now().UTC(),
+	}
+	renderPollableFragment(w, r, templates.ResourceTable(data), func() {
+		if r.Header.Get("HX-Request") != "true" {
+			return
+		}
 		q := url.Values{}
 		if selectedNS != "" {
 			q.Set("ns", selectedNS)
@@ -328,18 +335,7 @@ func (s *Server) handleResourcesTableFragment(w http.ResponseWriter, r *http.Req
 			pushURL += "?" + enc
 		}
 		w.Header().Set("HX-Replace-Url", pushURL)
-	}
-
-	data := templates.ResourcePageData{
-		Shell: templates.ShellData{
-			SelectedNS:  selectedNS,
-			SearchQuery: query,
-		},
-		KindSpec: spec,
-		Items:    items,
-		Now:      time.Now().UTC(),
-	}
-	renderTempl(w, r, http.StatusOK, templates.ResourceTable(data))
+	})
 }
 
 func (s *Server) handleNotesFeedPage(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +528,6 @@ func (s *Server) handleCreateNoteUI(w http.ResponseWriter, r *http.Request) {
 		formErr = createErr.Error()
 	} else {
 		w.Header().Set("HX-Trigger", "notesChanged")
-		s.notifyNotesChanged()
 	}
 	renderTempl(w, r, http.StatusOK, templates.NotesSection(ref, formOwnerRef, notes, author, user.CanWriteNotes(), formErr))
 }
@@ -603,7 +598,6 @@ func (s *Server) handleUpdateNoteUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "notesChanged")
-	s.notifyNotesChanged()
 	renderTempl(w, r, http.StatusOK, templates.NoteCard(updated, viewRefFromQuery(r, updated.Ref()), user.CanWriteNotes()))
 }
 
@@ -631,7 +625,6 @@ func (s *Server) handleSetNoteStatusUI(w http.ResponseWriter, r *http.Request) {
 	notes := s.listNotesForView(r.Context(), viewRef)
 	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	s.notifyNotesChanged()
 	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, user.Name(), user.CanWriteNotes(), ""))
 }
 
@@ -662,7 +655,6 @@ func (s *Server) handleUpsertProfileUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "notesChanged")
-	s.notifyNotesChanged()
 	renderTempl(w, r, http.StatusOK, templates.ProfileEditorCard(ref, saved.DisplayName, saved.Description, user.CanWriteNotes(), true))
 }
 
@@ -686,7 +678,6 @@ func (s *Server) handleTogglePinUI(w http.ResponseWriter, r *http.Request) {
 	notes := s.listNotesForView(r.Context(), viewRef)
 	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	s.notifyNotesChanged()
 	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, user.Name(), user.CanWriteNotes(), ""))
 }
 
@@ -714,7 +705,6 @@ func (s *Server) handleDeleteNoteUI(w http.ResponseWriter, r *http.Request) {
 	notes := s.listNotesForView(r.Context(), viewRef)
 	ownerRef := s.resolveOwnerForForm(r.Context(), viewRef)
 	w.Header().Set("HX-Trigger", "notesChanged")
-	s.notifyNotesChanged()
 	renderTempl(w, r, http.StatusOK, templates.NotesSection(viewRef, ownerRef, notes, user.Name(), user.CanWriteNotes(), ""))
 }
 
@@ -909,7 +899,6 @@ func (s *Server) handleAPICreateNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyNotesChanged()
 	writeJSON(w, http.StatusCreated, note)
 }
 
@@ -947,7 +936,6 @@ func (s *Server) handleAPIUpdateNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyNotesChanged()
 	writeJSON(w, http.StatusOK, note)
 }
 
@@ -965,7 +953,6 @@ func (s *Server) handleAPIDeleteNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyNotesChanged()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1197,10 +1184,10 @@ func renderTempl(w http.ResponseWriter, r *http.Request, status int, c templ.Com
 	_ = c.Render(r.Context(), w)
 }
 
-// renderLiveFragment renders a fragment to a buffer and computes a content ETag.
-// For background live refreshes (X-Live-Refresh: 1) whose HTML hasn't changed,
-// it returns 204 No Content so HTMX skips swapping the DOM altogether.
-func renderLiveFragment(w http.ResponseWriter, r *http.Request, c templ.Component, setHeaders func()) {
+// renderPollableFragment renders a fragment and attaches a content ETag.
+// Background poll requests (X-Poll-Refresh: 1) whose HTML is unchanged receive
+// 204 No Content so the browser skips DOM updates completely.
+func renderPollableFragment(w http.ResponseWriter, r *http.Request, c templ.Component, setHeaders func()) {
 	var buf bytes.Buffer
 	if err := c.Render(r.Context(), &buf); err != nil {
 		http.Error(w, "failed to render fragment", http.StatusInternalServerError)
@@ -1212,7 +1199,7 @@ func renderLiveFragment(w http.ResponseWriter, r *http.Request, c templ.Componen
 	etag := fmt.Sprintf(`W/"%x"`, h.Sum64())
 	w.Header().Set("ETag", etag)
 
-	if r.Header.Get("X-Live-Refresh") == "1" && r.Header.Get("If-None-Match") == etag {
+	if r.Header.Get("X-Poll-Refresh") == "1" && r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

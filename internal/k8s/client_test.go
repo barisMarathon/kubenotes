@@ -132,3 +132,41 @@ func TestReadOnlyClientInspection(t *testing.T) {
 		t.Fatalf("expected ErrResourceNotFound, got %v", err)
 	}
 }
+
+func TestReadOnlyClientShortTTLCache(t *testing.T) {
+	cs := fake.NewSimpleClientset(
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: "payments"},
+			Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
+		},
+	)
+
+	client := NewClient(cs, "cpi-cluster", "in-cluster")
+	client.SetCacheTTL(200 * time.Millisecond)
+	ctx := context.Background()
+
+	names, err := client.ListNamespaces(ctx)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("initial ListNamespaces failed: %v %v", names, err)
+	}
+
+	// Add a second namespace; within TTL it stays cached (avoids redundant API List calls).
+	_, err = cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "analytics"},
+		Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	cached, err := client.ListNamespaces(ctx)
+	if err != nil || len(cached) != 1 {
+		t.Fatalf("expected cached namespace list within TTL, got %v err=%v", cached, err)
+	}
+
+	time.Sleep(220 * time.Millisecond)
+	refreshed, err := client.ListNamespaces(ctx)
+	if err != nil || len(refreshed) != 2 {
+		t.Fatalf("expected refreshed namespace list after TTL, got %v err=%v", refreshed, err)
+	}
+}

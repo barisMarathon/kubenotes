@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -13,32 +14,29 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
-	appslisters "k8s.io/client-go/listers/apps/v1"
-	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/barisMarathon/kubenotes/internal/domain"
 )
 
-// Client implements the strictly read-only Inspector (and Watcher) interface against a Kubernetes API server.
+type cacheEntry[T any] struct {
+	data      T
+	expiresAt time.Time
+}
+
+// Client implements the strictly read-only Inspector interface against a Kubernetes API server.
 type Client struct {
 	cs          kubernetes.Interface
 	clusterName string
 	mode        string
 
-	mu           sync.RWMutex
-	watchStarted bool
-	cacheSynced  bool
-	nsLister     corelisters.NamespaceLister
-	depLister    appslisters.DeploymentLister
-	podLister    corelisters.PodLister
-
-	versionMu     sync.RWMutex
+	cacheMu       sync.Mutex
+	cacheTTL      time.Duration
+	nsCache       cacheEntry[[]corev1.Namespace]
+	depCache      map[string]cacheEntry[[]appsv1.Deployment]
+	podCache      map[string]cacheEntry[[]corev1.Pod]
 	cachedVersion string
-
-	subsMu      sync.RWMutex
-	subscribers map[chan WatchEvent]struct{}
 }
 
 // NewClient wraps an existing kubernetes.Interface (useful for tests with fake clientset).
@@ -53,8 +51,17 @@ func NewClient(cs kubernetes.Interface, clusterName, mode string) *Client {
 		cs:          cs,
 		clusterName: clusterName,
 		mode:        mode,
-		subscribers: make(map[chan WatchEvent]struct{}),
+		depCache:    make(map[string]cacheEntry[[]appsv1.Deployment]),
+		podCache:    make(map[string]cacheEntry[[]corev1.Pod]),
 	}
+}
+
+// SetCacheTTL enables a short in-memory read cache for list queries so concurrent
+// browser polling tabs share a single Kubernetes API List call per TTL window.
+func (c *Client) SetCacheTTL(ttl time.Duration) {
+	c.cacheMu.Lock()
+	c.cacheTTL = ttl
+	c.cacheMu.Unlock()
 }
 
 // Connect builds a read-only Kubernetes client using in-cluster config first,
@@ -104,17 +111,85 @@ func Connect(kubeconfigPath, clusterName string) (*Client, error) {
 	return NewClient(cs, clusterName, mode), nil
 }
 
+func (c *Client) rawNamespaces(ctx context.Context) ([]corev1.Namespace, error) {
+	c.cacheMu.Lock()
+	ttl := c.cacheTTL
+	if ttl > 0 && time.Now().Before(c.nsCache.expiresAt) {
+		items := c.nsCache.data
+		c.cacheMu.Unlock()
+		return items, nil
+	}
+	c.cacheMu.Unlock()
+
+	list, err := c.cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if ttl > 0 {
+		c.cacheMu.Lock()
+		c.nsCache = cacheEntry[[]corev1.Namespace]{data: list.Items, expiresAt: time.Now().Add(ttl)}
+		c.cacheMu.Unlock()
+	}
+	return list.Items, nil
+}
+
+func (c *Client) rawDeployments(ctx context.Context, namespace string) ([]appsv1.Deployment, error) {
+	c.cacheMu.Lock()
+	ttl := c.cacheTTL
+	if ttl > 0 {
+		if entry, ok := c.depCache[namespace]; ok && time.Now().Before(entry.expiresAt) {
+			c.cacheMu.Unlock()
+			return entry.data, nil
+		}
+	}
+	c.cacheMu.Unlock()
+
+	list, err := c.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if ttl > 0 {
+		c.cacheMu.Lock()
+		c.depCache[namespace] = cacheEntry[[]appsv1.Deployment]{data: list.Items, expiresAt: time.Now().Add(ttl)}
+		c.cacheMu.Unlock()
+	}
+	return list.Items, nil
+}
+
+func (c *Client) rawPods(ctx context.Context, namespace string) ([]corev1.Pod, error) {
+	c.cacheMu.Lock()
+	ttl := c.cacheTTL
+	if ttl > 0 {
+		if entry, ok := c.podCache[namespace]; ok && time.Now().Before(entry.expiresAt) {
+			c.cacheMu.Unlock()
+			return entry.data, nil
+		}
+	}
+	c.cacheMu.Unlock()
+
+	list, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if ttl > 0 {
+		c.cacheMu.Lock()
+		c.podCache[namespace] = cacheEntry[[]corev1.Pod]{data: list.Items, expiresAt: time.Now().Add(ttl)}
+		c.cacheMu.Unlock()
+	}
+	return list.Items, nil
+}
+
 func (c *Client) serverVersion() string {
-	c.versionMu.RLock()
+	c.cacheMu.Lock()
 	v := c.cachedVersion
-	c.versionMu.RUnlock()
+	c.cacheMu.Unlock()
 	if v != "" {
 		return v
 	}
 	if ver, err := c.cs.Discovery().ServerVersion(); err == nil && ver != nil && ver.GitVersion != "" {
-		c.versionMu.Lock()
+		c.cacheMu.Lock()
 		c.cachedVersion = ver.GitVersion
-		c.versionMu.Unlock()
+		c.cacheMu.Unlock()
 		return ver.GitVersion
 	}
 	return ""
@@ -132,44 +207,23 @@ func (c *Client) ClusterInfo(ctx context.Context) domain.ClusterInfo {
 		info.Connected = true
 	}
 
-	if nsLister, _, _, ok := c.listers(); ok {
-		if items, err := nsLister.List(labels.Everything()); err == nil {
-			info.Connected = true
-			info.Namespaces = len(items)
-			return info
-		}
-	}
-
-	nsList, err := c.cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	items, err := c.rawNamespaces(ctx)
 	if err != nil {
 		info.LastError = err.Error()
 		return info
 	}
 	info.Connected = true
-	info.Namespaces = len(nsList.Items)
+	info.Namespaces = len(items)
 	return info
 }
 
 func (c *Client) ListNamespaces(ctx context.Context) ([]string, error) {
-	if nsLister, _, _, ok := c.listers(); ok {
-		items, err := nsLister.List(labels.Everything())
-		if err != nil {
-			return nil, err
-		}
-		names := make([]string, 0, len(items))
-		for _, ns := range items {
-			names = append(names, ns.Name)
-		}
-		sort.Strings(names)
-		return names, nil
-	}
-
-	list, err := c.cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	items, err := c.rawNamespaces(ctx)
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(list.Items))
-	for _, ns := range list.Items {
+	names := make([]string, 0, len(items))
+	for _, ns := range items {
 		names = append(names, ns.Name)
 	}
 	sort.Strings(names)
@@ -179,54 +233,23 @@ func (c *Client) ListNamespaces(ctx context.Context) ([]string, error) {
 func (c *Client) ResourceCounts(ctx context.Context, namespace string) (map[domain.ResourceKind]int, error) {
 	counts := make(map[domain.ResourceKind]int, 3)
 
-	if nsLister, depLister, podLister, ok := c.listers(); ok {
-		nsItems, err := nsLister.List(labels.Everything())
-		if err != nil {
-			return nil, err
-		}
-		counts[domain.KindNamespace] = len(nsItems)
-
-		var depItems []*appsv1.Deployment
-		if namespace == "" {
-			depItems, err = depLister.List(labels.Everything())
-		} else {
-			depItems, err = depLister.Deployments(namespace).List(labels.Everything())
-		}
-		if err != nil {
-			return nil, err
-		}
-		counts[domain.KindDeployment] = len(depItems)
-
-		var podItems []*corev1.Pod
-		if namespace == "" {
-			podItems, err = podLister.List(labels.Everything())
-		} else {
-			podItems, err = podLister.Pods(namespace).List(labels.Everything())
-		}
-		if err != nil {
-			return nil, err
-		}
-		counts[domain.KindPod] = len(podItems)
-		return counts, nil
-	}
-
-	nsList, err := c.cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	nsItems, err := c.rawNamespaces(ctx)
 	if err != nil {
 		return nil, err
 	}
-	counts[domain.KindNamespace] = len(nsList.Items)
+	counts[domain.KindNamespace] = len(nsItems)
 
-	depList, err := c.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	depItems, err := c.rawDeployments(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-	counts[domain.KindDeployment] = len(depList.Items)
+	counts[domain.KindDeployment] = len(depItems)
 
-	podList, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	podItems, err := c.rawPods(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-	counts[domain.KindPod] = len(podList.Items)
+	counts[domain.KindPod] = len(podItems)
 
 	return counts, nil
 }
@@ -262,110 +285,43 @@ func (c *Client) GetResource(ctx context.Context, ref domain.ResourceRef) (domai
 }
 
 func (c *Client) listNamespaces(ctx context.Context) ([]domain.ResourceSummary, error) {
-	if nsLister, _, _, ok := c.listers(); ok {
-		items, err := nsLister.List(labels.Everything())
-		if err != nil {
-			return nil, err
-		}
-		out := make([]domain.ResourceSummary, 0, len(items))
-		for _, ns := range items {
-			out = append(out, summarizeNamespace(ns))
-		}
-		sortSummaries(out)
-		return out, nil
-	}
-
-	list, err := c.cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	items, err := c.rawNamespaces(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]domain.ResourceSummary, 0, len(list.Items))
-	for _, ns := range list.Items {
-		out = append(out, summarizeNamespace(&ns))
+	out := make([]domain.ResourceSummary, 0, len(items))
+	for i := range items {
+		out = append(out, summarizeNamespace(&items[i]))
 	}
 	sortSummaries(out)
 	return out, nil
 }
 
 func (c *Client) listDeployments(ctx context.Context, namespace string) ([]domain.ResourceSummary, error) {
-	if _, depLister, _, ok := c.listers(); ok {
-		var (
-			items []*appsv1.Deployment
-			err   error
-		)
-		if namespace == "" {
-			items, err = depLister.List(labels.Everything())
-		} else {
-			items, err = depLister.Deployments(namespace).List(labels.Everything())
-		}
-		if err != nil {
-			return nil, err
-		}
-		out := make([]domain.ResourceSummary, 0, len(items))
-		for _, d := range items {
-			out = append(out, summarizeDeployment(d))
-		}
-		sortSummaries(out)
-		return out, nil
-	}
-
-	list, err := c.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	items, err := c.rawDeployments(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]domain.ResourceSummary, 0, len(list.Items))
-	for _, d := range list.Items {
-		out = append(out, summarizeDeployment(&d))
+	out := make([]domain.ResourceSummary, 0, len(items))
+	for i := range items {
+		out = append(out, summarizeDeployment(&items[i]))
 	}
 	sortSummaries(out)
 	return out, nil
 }
 
 func (c *Client) listPods(ctx context.Context, namespace string) ([]domain.ResourceSummary, error) {
-	if _, depLister, podLister, ok := c.listers(); ok {
-		var (
-			pods []*corev1.Pod
-			deps []*appsv1.Deployment
-			err  error
-		)
-		if namespace == "" {
-			pods, err = podLister.List(labels.Everything())
-		} else {
-			pods, err = podLister.Pods(namespace).List(labels.Everything())
-		}
-		if err != nil {
-			return nil, err
-		}
-		if namespace == "" {
-			deps, _ = depLister.List(labels.Everything())
-		} else {
-			deps, _ = depLister.Deployments(namespace).List(labels.Everything())
-		}
-
-		out := make([]domain.ResourceSummary, 0, len(pods))
-		for _, p := range pods {
-			s := summarizePod(p)
-			s.OwnerRef = inferOwningDeploymentPtrs(p, deps)
-			out = append(out, s)
-		}
-		sortSummaries(out)
-		return out, nil
-	}
-
-	list, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	items, err := c.rawPods(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
 	// Best-effort fetch of deployments in scope so pods link to their owning deployment.
-	var deployments []appsv1.Deployment
-	if depList, depErr := c.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); depErr == nil {
-		deployments = depList.Items
-	}
+	deployments, _ := c.rawDeployments(ctx, namespace)
 
-	out := make([]domain.ResourceSummary, 0, len(list.Items))
-	for _, p := range list.Items {
-		s := summarizePod(&p)
-		s.OwnerRef = inferOwningDeployment(&p, deployments)
+	out := make([]domain.ResourceSummary, 0, len(items))
+	for i := range items {
+		s := summarizePod(&items[i])
+		s.OwnerRef = inferOwningDeployment(&items[i], deployments)
 		out = append(out, s)
 	}
 	sortSummaries(out)
@@ -373,16 +329,7 @@ func (c *Client) listPods(ctx context.Context, namespace string) ([]domain.Resou
 }
 
 func (c *Client) getNamespace(ctx context.Context, name string) (domain.ResourceDetail, error) {
-	var (
-		ns  *corev1.Namespace
-		err error
-	)
-	nsLister, depLister, podLister, synced := c.listers()
-	if synced {
-		ns, err = nsLister.Get(name)
-	} else {
-		ns, err = c.cs.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
-	}
+	ns, err := c.cs.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return domain.ResourceDetail{}, ErrResourceNotFound
@@ -406,20 +353,6 @@ func (c *Client) getNamespace(ctx context.Context, name string) (domain.Resource
 		})
 	}
 
-	if synced {
-		if deps, dErr := depLister.Deployments(name).List(labels.Everything()); dErr == nil {
-			detail.Extra["Deployments"] = fmt.Sprintf("%d", len(deps))
-		}
-		if pods, pErr := podLister.Pods(name).List(labels.Everything()); pErr == nil {
-			detail.Extra["Pods"] = fmt.Sprintf("%d", len(pods))
-			for _, p := range pods {
-				detail.ChildPods = append(detail.ChildPods, summarizePod(p))
-			}
-			sortSummaries(detail.ChildPods)
-		}
-		return detail, nil
-	}
-
 	if deps, err := c.cs.AppsV1().Deployments(name).List(ctx, metav1.ListOptions{}); err == nil {
 		detail.Extra["Deployments"] = fmt.Sprintf("%d", len(deps.Items))
 	}
@@ -435,16 +368,7 @@ func (c *Client) getNamespace(ctx context.Context, name string) (domain.Resource
 }
 
 func (c *Client) getDeployment(ctx context.Context, namespace, name string) (domain.ResourceDetail, error) {
-	var (
-		dep *appsv1.Deployment
-		err error
-	)
-	_, depLister, podLister, synced := c.listers()
-	if synced {
-		dep, err = depLister.Deployments(namespace).Get(name)
-	} else {
-		dep, err = c.cs.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
-	}
+	dep, err := c.cs.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return domain.ResourceDetail{}, ErrResourceNotFound
@@ -488,14 +412,7 @@ func (c *Client) getDeployment(ctx context.Context, namespace, name string) (dom
 	}
 
 	if selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector); err == nil {
-		if synced {
-			if pods, pErr := podLister.Pods(namespace).List(selector); pErr == nil {
-				for _, p := range pods {
-					detail.ChildPods = append(detail.ChildPods, summarizePod(p))
-				}
-				sortSummaries(detail.ChildPods)
-			}
-		} else if pods, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+		if pods, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 			LabelSelector: selector.String(),
 		}); err == nil {
 			for _, p := range pods.Items {
@@ -509,16 +426,7 @@ func (c *Client) getDeployment(ctx context.Context, namespace, name string) (dom
 }
 
 func (c *Client) getPod(ctx context.Context, namespace, name string) (domain.ResourceDetail, error) {
-	var (
-		pod *corev1.Pod
-		err error
-	)
-	_, depLister, podLister, synced := c.listers()
-	if synced {
-		pod, err = podLister.Pods(namespace).Get(name)
-	} else {
-		pod, err = c.cs.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-	}
+	pod, err := c.cs.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return domain.ResourceDetail{}, ErrResourceNotFound
@@ -527,11 +435,7 @@ func (c *Client) getPod(ctx context.Context, namespace, name string) (domain.Res
 	}
 
 	summary := summarizePod(pod)
-	if synced {
-		if deps, dErr := depLister.Deployments(namespace).List(labels.Everything()); dErr == nil {
-			summary.OwnerRef = inferOwningDeploymentPtrs(pod, deps)
-		}
-	} else if depList, depErr := c.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); depErr == nil {
+	if depList, depErr := c.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); depErr == nil {
 		summary.OwnerRef = inferOwningDeployment(pod, depList.Items)
 	}
 
@@ -729,17 +633,6 @@ func summarizePod(p *corev1.Pod) domain.ResourceSummary {
 
 // inferOwningDeployment resolves a pod's parent Deployment without requiring ReplicaSet RBAC.
 func inferOwningDeployment(p *corev1.Pod, deployments []appsv1.Deployment) *domain.ResourceRef {
-	if len(deployments) == 0 {
-		return nil
-	}
-	ptrs := make([]*appsv1.Deployment, len(deployments))
-	for i := range deployments {
-		ptrs[i] = &deployments[i]
-	}
-	return inferOwningDeploymentPtrs(p, ptrs)
-}
-
-func inferOwningDeploymentPtrs(p *corev1.Pod, deployments []*appsv1.Deployment) *domain.ResourceRef {
 	var rsName string
 	for _, owner := range p.OwnerReferences {
 		if owner.Kind == "ReplicaSet" {

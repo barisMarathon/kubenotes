@@ -73,7 +73,7 @@ templ DemoPage(data DemoPageData) {
 			<link rel="stylesheet" href="/static/map.css"/>
 			<script src="/static/htmx.min.js"></script>
 			<script src="/static/map.js" defer></script>
-			<script src="/static/live.js" defer></script>
+			<script src="/static/poll.js" defer></script>
 		</head>
 		<body class="map-body demo-page-body">
 			<div class="map-shell">
@@ -129,9 +129,9 @@ templ DemoPage(data DemoPageData) {
 							class="hud-controls"
 							hx-get="/ui/demo"
 							hx-target="#bubble-stage"
-							hx-swap="innerHTML settle:0ms"
+							hx-swap="innerHTML"
 							hx-indicator="#demo-loading"
-							hx-trigger="change, submit, liveRefresh"
+							hx-trigger="change, submit"
 						>
 							<select
 								id="demo-ns-select"
@@ -154,7 +154,6 @@ templ DemoPage(data DemoPageData) {
 								class="hud-input"
 								hx-get="/ui/demo"
 								hx-target="#bubble-stage"
-								hx-swap="innerHTML settle:0ms"
 								hx-include="#demo-filter-form"
 								hx-trigger="keyup changed delay:200ms, search"
 								hx-indicator="#demo-loading"
@@ -302,7 +301,7 @@ templ DemoStage(stage DemoStageData) {
 				class={ "crumb-btn", templ.KV("active", stage.FocusedNS == nil) }
 				hx-get={ demoUIURL("", stage.SearchQuery) }
 				hx-target="#bubble-stage"
-				hx-swap="innerHTML settle:0ms"
+				hx-swap="innerHTML"
 			>
 				🌐 Cluster ({ fmt.Sprintf("%d", len(stage.Namespaces)) } namespaces)
 			</button>
@@ -367,7 +366,7 @@ templ DemoClusterView(stage DemoStageData) {
 						tabindex="0"
 						hx-get={ demoUIURL(ns.Name, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML settle:0ms"
+						hx-swap="innerHTML"
 						title={ fmt.Sprintf("Namespace %s (%d pods) — click to explore", ns.Name, ns.PodCount) }
 					>
 						<span class="orb-kind">NAMESPACE</span>
