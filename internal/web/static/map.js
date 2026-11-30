@@ -908,6 +908,11 @@
     const { viewport } = getEls();
     if (!viewport) return;
 
+    if (state.rafId) {
+      window.cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    }
+
     const nextScope = viewport.getAttribute("data-map-scope") || "cluster";
     const scopeChanged = nextScope !== state.scope;
     state.scope = nextScope;
@@ -932,12 +937,12 @@
         ensureSimLoop();
       });
     } else {
+      // Same-scope refresh (e.g. live cluster update or note edit):
+      // Re-apply camera transform and orb offsets synchronously before paint so the
+      // camera never jumps and bubbles never shake or trigger collision bounce.
       applyWorldTransform();
-      window.requestAnimationFrame(() => {
-        rebuildBodies();
-        drawConnectors();
-        ensureSimLoop();
-      });
+      rebuildBodies();
+      drawConnectors();
     }
   }
 
@@ -984,7 +989,10 @@
       }
     });
 
-    document.body.addEventListener("htmx:afterSwap", (e) => {
+    // Apply camera transform & orb offsets on htmx:afterSettle (NOT htmx:afterSwap):
+    // HTMX settles `style` attributes by removing inline styles absent from server HTML,
+    // which would wipe #map-world's transform 20ms after afterSwap and reset the camera.
+    document.body.addEventListener("htmx:afterSettle", (e) => {
       if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {
         initStage(true);
         if (savedIssuesScroll > 0) {

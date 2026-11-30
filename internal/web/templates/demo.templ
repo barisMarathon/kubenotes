@@ -129,7 +129,7 @@ templ DemoPage(data DemoPageData) {
 							class="hud-controls"
 							hx-get="/ui/demo"
 							hx-target="#bubble-stage"
-							hx-swap="innerHTML"
+							hx-swap="innerHTML settle:0ms"
 							hx-indicator="#demo-loading"
 							hx-trigger="change, submit, liveRefresh"
 						>
@@ -154,6 +154,7 @@ templ DemoPage(data DemoPageData) {
 								class="hud-input"
 								hx-get="/ui/demo"
 								hx-target="#bubble-stage"
+								hx-swap="innerHTML settle:0ms"
 								hx-include="#demo-filter-form"
 								hx-trigger="keyup changed delay:200ms, search"
 								hx-indicator="#demo-loading"
@@ -278,7 +279,15 @@ templ DemoPage(data DemoPageData) {
 				document.body.addEventListener("demoStateChanged", function (e) {
 					if (!e.detail) return;
 					const sel = document.getElementById("demo-ns-select");
-					if (sel && typeof e.detail.ns === "string") sel.value = e.detail.ns;
+					if (sel && typeof e.detail.ns === "string") {
+						if (e.detail.ns !== "" && !Array.from(sel.options).some((opt) => opt.value === e.detail.ns)) {
+							const opt = document.createElement("option");
+							opt.value = e.detail.ns;
+							opt.textContent = "◎ " + e.detail.ns;
+							sel.appendChild(opt);
+						}
+						sel.value = e.detail.ns;
+					}
 				});
 			</script>
 		</body>
@@ -293,7 +302,7 @@ templ DemoStage(stage DemoStageData) {
 				class={ "crumb-btn", templ.KV("active", stage.FocusedNS == nil) }
 				hx-get={ demoUIURL("", stage.SearchQuery) }
 				hx-target="#bubble-stage"
-				hx-swap="innerHTML"
+				hx-swap="innerHTML settle:0ms"
 			>
 				🌐 Cluster ({ fmt.Sprintf("%d", len(stage.Namespaces)) } namespaces)
 			</button>
@@ -358,7 +367,7 @@ templ DemoClusterView(stage DemoStageData) {
 						tabindex="0"
 						hx-get={ demoUIURL(ns.Name, stage.SearchQuery) }
 						hx-target="#bubble-stage"
-						hx-swap="innerHTML"
+						hx-swap="innerHTML settle:0ms"
 						title={ fmt.Sprintf("Namespace %s (%d pods) — click to explore", ns.Name, ns.PodCount) }
 					>
 						<span class="orb-kind">NAMESPACE</span>
