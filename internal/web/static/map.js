@@ -812,6 +812,9 @@
     if (pinchState && activePointers.size < 2) {
       pinchState = null;
       suppressClickUntil = Date.now() + 220;
+      if (!activeInteraction) {
+        window.dispatchEvent(new CustomEvent("kubenotes:interactionEnd"));
+      }
     }
 
     if (!activeInteraction || e.pointerId !== activeInteraction.pointerId) return;
@@ -861,6 +864,9 @@
     }
 
     activeInteraction = null;
+    if (!pinchState) {
+      window.dispatchEvent(new CustomEvent("kubenotes:interactionEnd"));
+    }
   }
 
   function handleWheel(e) {
@@ -969,9 +975,22 @@
       }
     });
 
+    let savedIssuesScroll = 0;
+
+    document.body.addEventListener("htmx:beforeSwap", (e) => {
+      if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {
+        const scroller = e.detail.target.querySelector(".issues-pills-scroll");
+        savedIssuesScroll = scroller ? scroller.scrollLeft : 0;
+      }
+    });
+
     document.body.addEventListener("htmx:afterSwap", (e) => {
       if (e.detail && e.detail.target && e.detail.target.id === "bubble-stage") {
         initStage(true);
+        if (savedIssuesScroll > 0) {
+          const scroller = e.detail.target.querySelector(".issues-pills-scroll");
+          if (scroller) scroller.scrollLeft = savedIssuesScroll;
+        }
       }
     });
   }
@@ -982,6 +1001,7 @@
     fit: () => fitToView(true),
     resetLayout,
     reinit: () => initStage(true),
+    isInteracting: () => Boolean(activeInteraction || pinchState),
   };
 
   if (document.readyState === "loading") {

@@ -1,9 +1,10 @@
 // KubeNotes Service Worker: caches static shell assets while keeping live Kubernetes data network-first.
-const CACHE_NAME = "kubenotes-shell-v1";
+const CACHE_NAME = "kubenotes-shell-v2";
 const PRECACHE_URLS = [
   "/static/app.css",
   "/static/map.css",
   "/static/map.js",
+  "/static/live.js",
   "/static/pwa.js",
   "/static/htmx.min.js",
   "/static/icon.svg",
