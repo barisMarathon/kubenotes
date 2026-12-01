@@ -20,6 +20,7 @@ A strictly read-only, interactive bubble map and shared team notebook for Kubern
 
 <p>
   <a href="https://kubenotes.devopsdelisi.fun/"><img src="https://img.shields.io/badge/Live_Demo-kubenotes.devopsdelisi.fun-10b981?style=flat-square" alt="Live Demo on Real Cluster" /></a>
+  <a href="https://github.com/barisMarathon/kubenotes/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/barisMarathon/kubenotes/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Kubernetes_RBAC-Read--Only_(get%2Flist%2Fwatch)-2ea043?style=flat-square" alt="Read-Only RBAC" />
   <img src="https://img.shields.io/badge/Arch-linux%2Famd64_%7C_linux%2Farm64-0ea5e9?style=flat-square" alt="Multi-arch amd64 and arm64" />
@@ -41,6 +42,23 @@ A strictly read-only, interactive bubble map and shared team notebook for Kubern
 https://github.com/user-attachments/assets/bdc41ec9-17e4-4257-9662-c944b027ef97
 
 <sub><em>Turn sound on for the original soundtrack. All cluster names, pod IDs, and note authors shown in the demo are fictional.</em></sub>
+
+### Desktop & Mobile Preview
+
+<table>
+  <tr>
+    <td width="76%" align="center">
+      <a href="https://kubenotes.devopsdelisi.fun/"><img src="docs/images/desktop-map.png" alt="KubeNotes Desktop Bubble Map" /></a>
+      <br />
+      <sub><em>Desktop Bubble Map — interactive namespace &amp; pod orbs</em></sub>
+    </td>
+    <td width="24%" align="center">
+      <a href="https://kubenotes.devopsdelisi.fun/"><img src="docs/images/mobile-map.png" alt="KubeNotes Mobile PWA View" /></a>
+      <br />
+      <sub><em>Mobile PWA — portrait-aware &amp; pinch-to-zoom</em></sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -123,6 +141,12 @@ make kind-up && make kind-demo && make kind-deploy
 All engineering, architecture, security, API, and GitOps deployment details live separately so this page stays focused on the product:
 
 - **[`docs/TECHNICAL.md`](docs/TECHNICAL.md)** — Architecture diagram, repository layout, read-only RBAC & container hardening, role permissions, SQLite persistence & lineage, JSON API v1, Docker + `kind` workflow, and GitOps / Argo CD production deployment.
+
+---
+
+## Contributing
+
+Contributions, bug reports, and ideas are welcome — browse the [open issues](https://github.com/barisMarathon/kubenotes/issues) and read [`CONTRIBUTING.md`](CONTRIBUTING.md) to get started with the zero-dependency Docker dev workflow.
 
 ---
 
