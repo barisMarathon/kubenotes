@@ -34,6 +34,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		if c, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 			if user, uErr := s.users.GetUserBySession(ctx, c.Value); uErr == nil {
+				recordAccessUser(r, user)
 				next(w, r.WithContext(context.WithValue(ctx, userCtxKey, user)))
 				return
 			}
@@ -105,6 +106,12 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if count > 0 {
+		s.logger.Warn("initial admin setup rejected",
+			"event", "auth.setup.failure",
+			"reason", "already_completed",
+			"ip", clientIP(r),
+			"user_agent", r.UserAgent(),
+		)
 		http.Error(w, "Initial admin setup is already complete.", http.StatusForbidden)
 		return
 	}
@@ -141,6 +148,14 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setSessionCookie(w, r, sess.Token)
+	recordAccessUser(r, adminUser)
+	s.logger.Info("initial admin setup succeeded",
+		"event", "auth.setup.success",
+		"username", adminUser.Username,
+		"role", string(adminUser.Role),
+		"ip", clientIP(r),
+		"user_agent", r.UserAgent(),
+	)
 	http.Redirect(w, r, "/map", http.StatusFound)
 }
 
@@ -167,6 +182,12 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
+		s.logger.Warn("login failed",
+			"event", "auth.login.failure",
+			"reason", "invalid_form",
+			"ip", clientIP(r),
+			"user_agent", r.UserAgent(),
+		)
 		renderTempl(w, r, http.StatusBadRequest, templates.LoginPage("Invalid login submission.", "", ""))
 		return
 	}
@@ -178,8 +199,23 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	user, err := s.users.Authenticate(ctx, username, password)
 	if err != nil {
 		msg := "Invalid username or password."
-		if !errors.Is(err, store.ErrInvalidCredentials) {
-			s.logger.Error("authenticate failed", "err", err)
+		if errors.Is(err, store.ErrInvalidCredentials) {
+			s.logger.Warn("login failed",
+				"event", "auth.login.failure",
+				"username", username,
+				"reason", "invalid_credentials",
+				"ip", clientIP(r),
+				"user_agent", r.UserAgent(),
+			)
+		} else {
+			s.logger.Error("login failed",
+				"event", "auth.login.error",
+				"username", username,
+				"reason", "internal_error",
+				"ip", clientIP(r),
+				"user_agent", r.UserAgent(),
+				"err", err,
+			)
 			msg = "Sign-in failed. Please try again."
 		}
 		renderTempl(w, r, http.StatusUnauthorized, templates.LoginPage(msg, username, nextURL))
@@ -188,11 +224,25 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	sess, err := s.users.CreateSession(ctx, user.ID, sessionTTLSeconds)
 	if err != nil {
-		s.logger.Error("create session failed", "user", user.Username, "err", err)
+		s.logger.Error("create session failed",
+			"event", "auth.login.error",
+			"username", user.Username,
+			"reason", "session_create_failed",
+			"ip", clientIP(r),
+			"err", err,
+		)
 		renderTempl(w, r, http.StatusInternalServerError, templates.LoginPage("Could not start session.", username, nextURL))
 		return
 	}
 	setSessionCookie(w, r, sess.Token)
+	recordAccessUser(r, user)
+	s.logger.Info("login succeeded",
+		"event", "auth.login.success",
+		"username", user.Username,
+		"role", string(user.Role),
+		"ip", clientIP(r),
+		"user_agent", r.UserAgent(),
+	)
 
 	dest := nextURL
 	if dest == "" {
@@ -203,6 +253,15 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		if user, uErr := s.users.GetUserBySession(r.Context(), c.Value); uErr == nil {
+			recordAccessUser(r, user)
+			s.logger.Info("logout",
+				"event", "auth.logout",
+				"username", user.Username,
+				"role", string(user.Role),
+				"ip", clientIP(r),
+			)
+		}
 		_ = s.users.DeleteSession(r.Context(), c.Value)
 	}
 	clearSessionCookie(w, r)
