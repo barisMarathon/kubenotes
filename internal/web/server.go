@@ -54,7 +54,7 @@ func NewServer(inspector k8s.Inspector, notes store.NoteStore, users store.UserS
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.serveWithLogging(w, r)
 }
 
 func (s *Server) registerRoutes() {
