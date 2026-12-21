@@ -47,8 +47,32 @@ jobs:
       - name: Verify generated *_templ.go files are up to date
         run: git diff --exit-code
 
+  helm-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Lint and template Helm chart
+        run: |
+          helm lint --strict charts/kubenotes
+          helm template kubenotes charts/kubenotes -n kubenotes >/dev/null
+          helm template kubenotes charts/kubenotes -n kubenotes \
+            --set clusterName=ci-cluster \
+            --set service.type=NodePort \
+            --set service.nodePort=32718 \
+            --set persistence.existingClaim=kubenotes-data \
+            --set adminBootstrap.existingSecret=kubenotes-admin >/dev/null
+          helm template kubenotes charts/kubenotes -n kubenotes \
+            --set ingress.enabled=true \
+            --set ingress.className=nginx \
+            --set 'ingress.hosts[0].host=kubenotes.example.com' \
+            --set 'ingress.hosts[0].paths[0].path=/' \
+            --set 'ingress.hosts[0].paths[0].pathType=Prefix' >/dev/null
+
   build:
-    needs: check
+    needs: [check, helm-lint]
     runs-on: ubuntu-latest
     permissions:
       contents: read

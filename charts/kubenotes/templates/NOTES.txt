@@ -1,0 +1,30 @@
+KubeNotes has been deployed in namespace {{ .Release.Namespace }} (strictly read-only Kubernetes RBAC).
+
+1. Access KubeNotes:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else if contains "NodePort" .Values.service.type }}
+  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "kubenotes.fullname" . }})
+  export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
+  echo "http://$NODE_IP:$NODE_PORT"
+{{- else if contains "LoadBalancer" .Values.service.type }}
+  NOTE: It may take a few minutes for the LoadBalancer IP to be available.
+  kubectl get --namespace {{ .Release.Namespace }} svc -w {{ include "kubenotes.fullname" . }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "kubenotes.fullname" . }} 8080:{{ .Values.service.port }}
+  # Open http://localhost:8080
+{{- end }}
+
+2. Initial Admin Account:
+{{- if .Values.adminBootstrap.existingSecret }}
+  Bootstrapped from Secret "{{ .Values.adminBootstrap.existingSecret }}" (when the SQLite database has 0 users).
+{{- else }}
+  On first launch, visit /setup to create your initial Admin account.
+{{- end }}
+
+3. Verify the release:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
