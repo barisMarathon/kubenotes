@@ -61,7 +61,7 @@ jobs:
           helm template kubenotes charts/kubenotes -n kubenotes \
             --set clusterName=ci-cluster \
             --set service.type=NodePort \
-            --set service.nodePort=32718 \
+            --set service.nodePort=30080 \
             --set persistence.existingClaim=kubenotes-data \
             --set adminBootstrap.existingSecret=kubenotes-admin >/dev/null
           helm template kubenotes charts/kubenotes -n kubenotes \

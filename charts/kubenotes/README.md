@@ -34,9 +34,9 @@ helm test kubenotes -n kubenotes
 helm upgrade --install kubenotes ./charts/kubenotes \
   --namespace kubenotes \
   --create-namespace \
-  --set clusterName=cpi-cluster \
+  --set clusterName=my-cluster \
   --set service.type=NodePort \
-  --set service.nodePort=32718
+  --set service.nodePort=30080
 ```
 
 ### Ingress with TLS (Traefik / NGINX + cert-manager)
