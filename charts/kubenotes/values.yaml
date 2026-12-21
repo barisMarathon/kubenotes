@@ -1,0 +1,115 @@
+# Default values for KubeNotes.
+# Strictly read-only Kubernetes note-taking & live cluster status map.
+
+image:
+  repository: ghcr.io/barismarathon/kubenotes
+  # Overrides the image tag whose default is the chart appVersion (e.g. "v0.1.0").
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Display name shown for the cluster inside the KubeNotes UI (KUBENOTES_CLUSTER_NAME).
+clusterName: "in-cluster"
+
+serviceAccount:
+  # Specifies whether a ServiceAccount should be created.
+  create: true
+  # Annotations to add to the ServiceAccount.
+  annotations: {}
+  # The name of the ServiceAccount to use.
+  # If not set and create is true, a name is generated using the fullname template.
+  name: ""
+  # Required for in-cluster read-only Kubernetes API inspection.
+  automount: true
+
+rbac:
+  # Creates a strictly READ-ONLY ClusterRole (get/list/watch only) and ClusterRoleBinding.
+  # KubeNotes never requests create, update, patch, delete, or exec verbs.
+  create: true
+
+persistence:
+  # Enables a ReadWriteOnce PVC mounted at /data for SQLite (/data/kubenotes.db).
+  # Note: Deployment always uses replicas: 1 and strategy.type: Recreate to avoid RWO SQLite lock contention.
+  enabled: true
+  size: 1Gi
+  # Leave empty to use the cluster's default StorageClass; set to "-" to disable dynamic provisioning.
+  storageClass: ""
+  # Reuse an already-provisioned PersistentVolumeClaim instead of creating a new one.
+  existingClaim: ""
+  # Adds helm.sh/resource-policy: keep so helm uninstall does not delete your team's notes DB.
+  keepOnDelete: true
+  annotations: {}
+
+service:
+  # Set to NodePort (and configure nodePort below) for external load balancers such as HAProxy/pfSense.
+  type: ClusterIP
+  port: 8080
+  # Optional fixed NodePort (30000-32767) when service.type is NodePort.
+  nodePort: null
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+    # cert-manager.io/cluster-issuer: letsencrypt-prod
+  hosts: []
+    # - host: kubenotes.example.com
+    #   paths:
+    #     - path: /
+    #       pathType: Prefix
+  tls: []
+    # - secretName: kubenotes-tls
+    #   hosts:
+    #     - kubenotes.example.com
+
+# Optional declarative bootstrap for the initial Admin account (only applied when DB has 0 users).
+# If omitted, visit /setup on first launch to create the initial Admin account via the web UI.
+adminBootstrap:
+  existingSecret: ""
+  usernameKey: username
+  passwordKey: password
+  displayNameKey: displayName
+
+# Optional extra environment variables appended to the KubeNotes container.
+extraEnv: []
+  # - name: TZ
+  #   value: UTC
+
+podAnnotations: {}
+podLabels: {}
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 48Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+livenessProbe:
+  initialDelaySeconds: 3
+  periodSeconds: 15
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+readinessProbe:
+  initialDelaySeconds: 2
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Used by `helm test` to verify /healthz and /readyz inside the cluster.
+test:
+  image:
+    repository: busybox
+    tag: "1.37"
+    pullPolicy: IfNotPresent

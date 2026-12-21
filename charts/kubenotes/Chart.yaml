@@ -1,0 +1,24 @@
+apiVersion: v2
+name: kubenotes
+description: Read-only, team-shared Kubernetes note-taking & live cluster status bubble map (Go, Templ, HTMX, SQLite).
+type: application
+version: 0.1.0
+appVersion: "v0.1.0"
+home: https://github.com/barisMarathon/kubenotes
+icon: https://raw.githubusercontent.com/barisMarathon/kubenotes/main/internal/web/static/icon-192.png
+sources:
+  - https://github.com/barisMarathon/kubenotes
+keywords:
+  - kubernetes
+  - devops
+  - sre
+  - runbooks
+  - incident-management
+  - gitops
+  - read-only
+  - notes
+maintainers:
+  - name: barisMarathon
+    url: https://github.com/barisMarathon
+annotations:
+  artifacthub.io/license: Apache-2.0
