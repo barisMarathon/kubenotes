@@ -2,8 +2,8 @@ apiVersion: v2
 name: kubenotes
 description: Read-only, team-shared Kubernetes note-taking & live cluster status bubble map (Go, Templ, HTMX, SQLite).
 type: application
-version: 0.1.0
-appVersion: "v0.1.0"
+version: 0.2.0
+appVersion: "v0.2.0"
 home: https://github.com/barisMarathon/kubenotes
 icon: https://raw.githubusercontent.com/barisMarathon/kubenotes/main/internal/web/static/icon-192.png
 sources:

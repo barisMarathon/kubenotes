@@ -118,8 +118,24 @@ Enforced at **both** the Kubernetes RBAC `ClusterRole` level and inside the Go K
 
 Deploy the strictly read-only multi-arch image (`ghcr.io/barismarathon/kubenotes`) straight to any existing Kubernetes, k3s, kind, OrbStack, or homelab cluster:
 
+#### Option A — Helm Chart (Recommended, OCI via GHCR)
+
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/barisMarathon/kubenotes/v0.1.0/deploy/install.yaml
+helm install kubenotes oci://ghcr.io/barismarathon/charts/kubenotes \
+  --version 0.2.0 \
+  --namespace kubenotes \
+  --create-namespace
+
+kubectl -n kubenotes port-forward svc/kubenotes 8080:8080
+# Open http://localhost:8080 (first-run /setup creates your initial Admin account)
+```
+
+See [`charts/kubenotes/README.md`](charts/kubenotes/README.md) for NodePort, Ingress + TLS, existing PVC migration, and declarative admin bootstrap options.
+
+#### Option B — Single-File Manifest (`kubectl apply`)
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/barisMarathon/kubenotes/v0.2.0/deploy/install.yaml
 kubectl -n kubenotes port-forward svc/kubenotes 8080:8080
 # Open http://localhost:8080 (first-run /setup creates your initial Admin account)
 ```
