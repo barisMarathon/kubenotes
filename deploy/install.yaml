@@ -1,6 +1,6 @@
 # KubeNotes — Single-File Quick Install Manifest (Strictly Read-Only RBAC)
 # Usage:
-#   kubectl apply -f https://raw.githubusercontent.com/barisMarathon/kubenotes/v0.1.0/deploy/install.yaml
+#   kubectl apply -f https://raw.githubusercontent.com/barisMarathon/kubenotes/v0.2.0/deploy/install.yaml
 #   kubectl -n kubenotes port-forward svc/kubenotes 8080:8080
 #   # Open http://localhost:8080
 ---
@@ -96,7 +96,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: kubenotes
-          image: ghcr.io/barismarathon/kubenotes:v0.1.0
+          image: ghcr.io/barismarathon/kubenotes:v0.2.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

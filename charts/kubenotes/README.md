@@ -9,15 +9,26 @@ Official Helm chart for **[KubeNotes](https://github.com/barisMarathon/kubenotes
 * **Restricted Pod Security Standards:** Runs as non-root UID/GID `10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, and `seccompProfile.type: RuntimeDefault`.
 * **Safe Uninstalls by Default:** `persistence.keepOnDelete: true` attaches `"helm.sh/resource-policy": keep` to the PVC so `helm uninstall` does not wipe your team's notes.
 
-## Quick Start (Local Chart)
+## Quick Start
+
+### Install from GHCR OCI Registry (Recommended)
 
 ```bash
-helm install kubenotes ./charts/kubenotes \
+helm install kubenotes oci://ghcr.io/barismarathon/charts/kubenotes \
+  --version 0.2.0 \
   --namespace kubenotes \
   --create-namespace
 
 kubectl -n kubenotes port-forward svc/kubenotes 8080:8080
 # Open http://localhost:8080 (first-run /setup creates your initial Admin account)
+```
+
+### Install from a Local Checkout
+
+```bash
+helm install kubenotes ./charts/kubenotes \
+  --namespace kubenotes \
+  --create-namespace
 ```
 
 Verify the deployment using the built-in Helm test hook:
